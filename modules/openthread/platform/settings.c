@@ -113,29 +113,9 @@ static int ot_setting_delete_subtree(int key, int index, bool delete_subtree_roo
 	return delete_ctx.status;
 }
 
-static int ot_setting_exists_cb(const char *key, size_t len,
-				settings_read_cb read_cb, void *cb_arg,
-				void *param)
-{
-	bool *exists = (bool *)param;
-
-	ARG_UNUSED(len);
-	ARG_UNUSED(read_cb);
-	ARG_UNUSED(cb_arg);
-	ARG_UNUSED(key);
-
-	*exists = true;
-
-	return 1;
-}
-
 static bool ot_setting_exists(const char *path)
 {
-	bool exists = false;
-
-	(void)settings_load_subtree_direct(path, ot_setting_exists_cb, &exists);
-
-	return exists;
+	return settings_get_val_len(path) > 0;
 }
 
 struct ot_setting_read_ctx {
@@ -259,8 +239,6 @@ otError otPlatSettingsSet(otInstance *aInstance, uint16_t aKey,
 	ARG_UNUSED(aInstance);
 
 	LOG_DBG("%s Entry aKey %u", __func__, aKey);
-
-	(void)ot_setting_delete_subtree(aKey, -1, false);
 
 	ret = snprintk(path, sizeof(path), "%s/%x", OT_SETTINGS_ROOT_KEY, aKey);
 	__ASSERT(ret < sizeof(path), "Setting path buffer too small.");
