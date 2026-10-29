@@ -5,8 +5,11 @@
  * Output lines prefixed "RESULT" are parsed by run_bsim.sh.
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <stdio.h>
+#include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/settings/settings.h>
 #include <openthread.h>
 #include <openthread/thread.h>
 #if defined(CONFIG_OPENTHREAD_FTD)
@@ -25,6 +28,37 @@ static const char *role_str(otDeviceRole r)
 }
 
 #if defined(CONFIG_APP_ROLE_ROUTER)
+static void preload_settings(void)
+{
+#if defined(CONFIG_APP_SETTINGS_PRELOAD_COUNT) && (CONFIG_APP_SETTINGS_PRELOAD_COUNT > 0)
+	uint8_t buf[CONFIG_APP_SETTINGS_PRELOAD_SIZE];
+	char key[20];
+	int64_t t0;
+	int err;
+
+	err = settings_subsys_init();
+	if (err) {
+		LOG_ERR("settings_subsys_init failed: %d", err);
+		return;
+	}
+
+	t0 = k_uptime_get();
+	for (int i = 0; i < CONFIG_APP_SETTINGS_PRELOAD_COUNT; i++) {
+		memset(buf, (uint8_t)(0xA0U ^ (uint8_t)i), sizeof(buf));
+		snprintf(key, sizeof(key), "pre/%04d", i);
+		err = settings_save_one(key, buf, sizeof(buf));
+		if (err) {
+			LOG_ERR("preload %s failed: %d", key, err);
+			break;
+		}
+	}
+	LOG_INF("RESULT router preloaded count=%d size=%d ms=%lld",
+		CONFIG_APP_SETTINGS_PRELOAD_COUNT,
+		CONFIG_APP_SETTINGS_PRELOAD_SIZE,
+		k_uptime_get() - t0);
+#endif
+}
+
 static int child_count(otInstance *ot)
 {
 	int n = 0;
@@ -44,6 +78,10 @@ static void run(otInstance *ot)
 {
 	otDeviceRole last_role = OT_DEVICE_ROLE_DISABLED;
 	int last_children = -1;
+
+	openthread_mutex_lock();
+	preload_settings();
+	openthread_mutex_unlock();
 
 	while (true) {
 		otDeviceRole role;

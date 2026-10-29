@@ -10,6 +10,12 @@ struct probe_stats {
 	uint64_t total_us;
 };
 
+#if defined(CONFIG_APP_TIMED_FLASH)
+void timed_flash_flush(void);
+#else
+static inline void timed_flash_flush(void) {}
+#endif
+
 #if defined(CONFIG_APP_SETTINGS_PROBE)
 void settings_probe_dump(void);
 #else

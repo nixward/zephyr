@@ -51,6 +51,24 @@ config APP_SETTINGS_PROBE_LOG_US
 	default 5000
 	depends on APP_SETTINGS_PROBE
 
+config APP_SETTINGS_PRELOAD_COUNT
+	int "Router: number of dummy settings entries to pre-load at startup"
+	default 0
+	depends on APP_ROLE_ROUTER
+	help
+	  Pre-loads the settings subsystem with this many "pre/xxxx" entries
+	  before children attach, to simulate a partially full settings
+	  partition.
+
+config APP_SETTINGS_PRELOAD_SIZE
+	int "Router: payload size in bytes for each pre-loaded setting"
+	default 128
+	depends on APP_ROLE_ROUTER
+	help
+	  Size in bytes of each pre-loaded setting entry value. With a 32 KiB
+	  settings partition (~28 KiB usable across 7 sectors), 80 entries of
+	  128 bytes fills approximately 50% (14 KiB) of the storage.
+
 endmenu
 
 source "Kconfig.zephyr"

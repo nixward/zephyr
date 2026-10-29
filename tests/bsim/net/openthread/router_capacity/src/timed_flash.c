@@ -10,23 +10,28 @@
 #include <zephyr/drivers/flash.h>
 #include <zephyr/irq.h>
 
+#include "settings_probe.h"
+
 #define FLASH_NODE  DT_INST_CHILD(0, flash_0)
 #define FLASH_SIZE  DT_REG_SIZE(FLASH_NODE)
 #define PAGE_SIZE   DT_PROP(FLASH_NODE, erase_block_size)
 #define WRITE_BLOCK DT_PROP(FLASH_NODE, write_block_size)
 
 #define SCALE(x) ((uint64_t)(x) * CONFIG_APP_TIMED_FLASH_SCALE_PCT / 100)
+#define BATCH_US 500U
 
 static uint8_t mem[FLASH_SIZE];
 static struct k_mutex lock;
+static uint32_t pending_us;
 
-static void stall_ns(uint64_t ns)
+void timed_flash_flush(void)
 {
-	uint32_t us = (uint32_t)DIV_ROUND_UP(SCALE(ns), 1000);
+	uint32_t us = pending_us;
 
 	if (us == 0) {
 		return;
 	}
+	pending_us = 0;
 #if defined(CONFIG_APP_TIMED_FLASH_LOCK_IRQ)
 	unsigned int key = irq_lock();
 
@@ -35,6 +40,19 @@ static void stall_ns(uint64_t ns)
 #else
 	k_busy_wait(us);
 #endif
+}
+
+static void stall_ns(uint64_t ns)
+{
+	uint32_t us = (uint32_t)DIV_ROUND_UP(SCALE(ns), 1000);
+
+	if (us == 0) {
+		return;
+	}
+	pending_us += us;
+	if (pending_us >= BATCH_US) {
+		timed_flash_flush();
+	}
 }
 
 static bool in_range(off_t off, size_t len)

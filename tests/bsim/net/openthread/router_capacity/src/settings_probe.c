@@ -38,8 +38,11 @@ static uint64_t now_us(void)
 
 static void done(enum probe_op op, uint64_t start, uint16_t key, otError err)
 {
-	uint32_t us = (uint32_t)(now_us() - start);
+	uint32_t us;
 	struct probe_stats *s = &stats[op];
+
+	timed_flash_flush();
+	us = (uint32_t)(now_us() - start);
 
 	s->count++;
 	s->total_us += us;
@@ -52,9 +55,12 @@ static void done(enum probe_op op, uint64_t start, uint16_t key, otError err)
 otError __wrap_otPlatSettingsGet(otInstance *i, uint16_t k, int idx, uint8_t *v,
 				 uint16_t *l)
 {
-	uint64_t s = now_us();
-	otError e = __real_otPlatSettingsGet(i, k, idx, v, l);
+	uint64_t s;
+	otError e;
 
+	timed_flash_flush();
+	s = now_us();
+	e = __real_otPlatSettingsGet(i, k, idx, v, l);
 	done(PROBE_GET, s, k, e);
 	return e;
 }
@@ -62,9 +68,12 @@ otError __wrap_otPlatSettingsGet(otInstance *i, uint16_t k, int idx, uint8_t *v,
 otError __wrap_otPlatSettingsSet(otInstance *i, uint16_t k, const uint8_t *v,
 				 uint16_t l)
 {
-	uint64_t s = now_us();
-	otError e = __real_otPlatSettingsSet(i, k, v, l);
+	uint64_t s;
+	otError e;
 
+	timed_flash_flush();
+	s = now_us();
+	e = __real_otPlatSettingsSet(i, k, v, l);
 	done(PROBE_SET, s, k, e);
 	return e;
 }
@@ -72,18 +81,24 @@ otError __wrap_otPlatSettingsSet(otInstance *i, uint16_t k, const uint8_t *v,
 otError __wrap_otPlatSettingsAdd(otInstance *i, uint16_t k, const uint8_t *v,
 				 uint16_t l)
 {
-	uint64_t s = now_us();
-	otError e = __real_otPlatSettingsAdd(i, k, v, l);
+	uint64_t s;
+	otError e;
 
+	timed_flash_flush();
+	s = now_us();
+	e = __real_otPlatSettingsAdd(i, k, v, l);
 	done(PROBE_ADD, s, k, e);
 	return e;
 }
 
 otError __wrap_otPlatSettingsDelete(otInstance *i, uint16_t k, int idx)
 {
-	uint64_t s = now_us();
-	otError e = __real_otPlatSettingsDelete(i, k, idx);
+	uint64_t s;
+	otError e;
 
+	timed_flash_flush();
+	s = now_us();
+	e = __real_otPlatSettingsDelete(i, k, idx);
 	done(PROBE_DEL, s, k, e);
 	return e;
 }
