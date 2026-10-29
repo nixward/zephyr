@@ -1,0 +1,23 @@
+common:
+  depends_on: bsim
+  harness: bsim
+  platform_allow:
+    - nrf52_bsim/native
+  tags:
+    - net
+    - openthread
+    - settings
+
+tests:
+  net.openthread.router_capacity.router.nvs:
+    build_only: true
+    extra_args:
+      - EXTRA_CONF_FILE="overlay-router.conf;overlay-nvs.conf"
+  net.openthread.router_capacity.router.zms:
+    build_only: true
+    extra_args:
+      - EXTRA_CONF_FILE="overlay-router.conf;overlay-zms.conf"
+  net.openthread.router_capacity.mtd:
+    build_only: true
+    extra_args:
+      - EXTRA_CONF_FILE="overlay-mtd.conf"

@@ -1,0 +1,26 @@
+description: |
+  RAM-backed flash controller that adds configurable busy-wait delays to
+  read/write/erase, to reproduce flash-timing-dependent behaviour on
+  simulators (bsim/native_sim) or to exaggerate it on real hardware.
+  Child node must be "soc-nv-flash" with a fixed-partitions subnode.
+
+compatible: "app,timed-flash"
+
+include: base.yaml
+
+properties:
+  read-setup-ns:
+    type: int
+    default: 0
+    description: Fixed cost per flash_read() call.
+  read-ns-per-byte:
+    type: int
+    default: 0
+  write-ns-per-word:
+    type: int
+    default: 41000
+    description: nRF52840 NVMC word program time ~41 us.
+  erase-us-per-page:
+    type: int
+    default: 85000
+    description: nRF52840 page erase ~85 ms.

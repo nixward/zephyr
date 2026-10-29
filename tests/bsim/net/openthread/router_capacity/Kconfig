@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menu "OT capacity test"
+
+config APP_ROLE_ROUTER
+	bool "Act as the router/leader under test"
+	help
+	  If n, the device is an MTD that tries to attach and reports latency.
+
+config APP_ATTACH_TIMEOUT_MS
+	int "MTD: time allowed to become a child before reporting failure"
+	default 30000
+
+config APP_JOIN_DELAY_MS
+	int "MTD: delay before the first MTD starts OpenThread"
+	default 10000
+	help
+	  Gives the router time to become leader.
+
+config APP_JOIN_STAGGER_MS
+	int "MTD: extra delay per bsim device number"
+	default 2000
+	help
+	  MTD n (bsim device n) starts at APP_JOIN_DELAY_MS + (n - 1) * this.
+
+config APP_TIMED_FLASH
+	bool "Use RAM-backed flash device with configurable access delays"
+	default y if DT_HAS_APP_TIMED_FLASH_ENABLED
+	select FLASH_HAS_DRIVER_ENABLED
+	select FLASH_HAS_PAGE_LAYOUT
+	select FLASH_HAS_EXPLICIT_ERASE
+
+config APP_TIMED_FLASH_LOCK_IRQ
+	bool "Lock interrupts during simulated flash stalls (mimic NVMC CPU halt)"
+	default y
+	depends on APP_TIMED_FLASH
+
+config APP_TIMED_FLASH_SCALE_PCT
+	int "Scale all timed-flash delays by this percentage"
+	default 100
+	depends on APP_TIMED_FLASH
+	help
+	  Use >100 to exaggerate the problem so it appears with fewer MTDs.
+
+config APP_SETTINGS_PROBE
+	bool "Time every otPlatSettings* call and print statistics"
+	default y if APP_ROLE_ROUTER
+
+config APP_SETTINGS_PROBE_LOG_US
+	int "Log individual settings ops slower than this (us)"
+	default 5000
+	depends on APP_SETTINGS_PROBE
+
+endmenu
+
+source "Kconfig.zephyr"

@@ -1,0 +1,39 @@
+/*
+ * Router-only DT overlay: settings live on a RAM-backed "flash" with
+ * nRF52840-like timings. Apply with -DEXTRA_DTC_OVERLAY_FILE=boards/timed_flash.overlay
+ * Adjust read-* to model the read cost you see on target (e.g. QSPI/RRAM, or
+ * the effective cost of NVS/ZMS ATE scanning).
+ */
+/ {
+	chosen {
+		zephyr,settings-partition = &timed_storage;
+	};
+
+	timed_flash_ctrl: timed-flash-controller {
+		compatible = "app,timed-flash";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		read-setup-ns = <2000>;
+		read-ns-per-byte = <50>;
+		write-ns-per-word = <41000>;
+		erase-us-per-page = <85000>;
+
+		timed_flash: flash@0 {
+			compatible = "soc-nv-flash";
+			reg = <0x0 0x8000>;          /* 32 KiB = 8 pages, typical settings size */
+			erase-block-size = <4096>;
+			write-block-size = <4>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				timed_storage: partition@0 {
+					label = "timed-storage";
+					reg = <0x0 0x8000>;
+				};
+			};
+		};
+	};
+};
