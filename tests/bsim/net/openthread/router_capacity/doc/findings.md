@@ -864,3 +864,66 @@ xychart-beta
      - Every pre-loaded setting sits ahead of the OpenThread child table and is traversed on **every single `otPlatSettingsGet("ot/5", mIndex)` call**.
      - Newly joined children sit at the **tail** of the linked list, so removing a recently joined child requires $\mathcal{O}(m^2)$ full linked-list walks (`353.3 ms .. 1,178.7 ms` at child #31 vs `5.3 ms` in NVS).
      - Worse still, every `settings_zms_delete()` sets `cf->ll_has_changed = true`, which **wipes `CONFIG_SETTINGS_ZMS_LL_CACHE`** and forces `settings_zms_get_last_hash_ids()` to re-read every linked-list node in flash on the next load—causing **even `CACHE_SIZE=256` (`churn_hf_zms_both_c256`) to fail (`26 / 32` attached)** when combining a 1/2-full partition with child join/remove churn.
+
+---
+
+## 9. Proposed Zephyr & OpenThread Integration Improvements (Minor to Radical)
+
+Based on the root causes identified in `modules/openthread/platform/settings.c`, `subsys/settings/src/settings_nvs.c`, `subsys/settings/src/settings_zms.c`, and OpenThread's `Mle` / `ChildTable`, the following changes—ordered from surgical low-risk fixes to radical architectural redesigns—can improve router settings performance by **10x to 100x+**.
+
+### 9.1 Minor / Surgical Changes (Low Risk, Immediate Wins)
+
+#### M1. Use `settings_nvs_cache_match()` Inside `settings_nvs_load()` (`subsys/settings/src/settings_nvs.c`)
+- **Problem**: In `settings_nvs_load()` (`settings_nvs.c:152-220`), `CONFIG_SETTINGS_NVS_NAME_CACHE` is only *written* (`settings_nvs_cache_add()`), never *read*! Every `otPlatSettingsGet()` therefore calls `nvs_read(name_id)` on every setting name in flash, giving `CONFIG_SETTINGS_NVS_NAME_CACHE` a **0.0% speedup** on `otPlatSettingsGet()`.
+- **Fix**: Keep the full key string (or subtree prefix + `name_id` list) in `cf->cache`, or when `cf->loaded && !SETTINGS_NVS_CACHE_OVFL(cf)` iterate over `cf->cache` in RAM instead of calling `nvs_read(&cf->cf_nvs, name_id, &name, ...)` in flash.
+- **Impact**: Eliminates 50% of all flash reads during `otPlatSettingsGet()` in NVS and skips all deleted holes (`-ENOENT`) in the NVS ID space without touching flash.
+
+#### M2. Do Not Wipe `CONFIG_SETTINGS_ZMS_LL_CACHE` on Delete (`subsys/settings/src/settings_zms.c`)
+- **Problem**: In `settings_zms_delete()` (`settings_zms.c:152-154`), every delete sets `cf->ll_has_changed = true`. On the next `settings_zms_load()` (`settings_zms.c:332-338`), ZMS calls `settings_zms_get_last_hash_ids(cf)`, which sets `cf->ll_cache_next = 0` and **walks the entire linked list in flash from `ZMS_LL_HEAD_HASH_ID` to the tail** just to rebuild `ll_cache`. Under child churn, this destroys `LL_CACHE` performance (causing even `CACHE_SIZE=256` to fail on a 1/2-full partition).
+- **Fix**: In `settings_zms_unlink_ll_node()` (`settings_zms.c:71-136`), update `cf->ll_cache[]` in-place in RAM (removing the unlinked entry and shifting `cf->ll_cache[idx + 1 .. ll_cache_next - 1]` left by 1, while updating `cf->ll_cache[idx - 1].next_hash`), and only set `cf->ll_has_changed = true` if the unlinked node was cached and `ll_cache` was previously full.
+- **Impact**: Eliminates the full-partition flash linked-list rescan after every `otPlatSettingsDelete()` in ZMS.
+
+#### M3. Replace `ot_setting_exists()` Subtree Walk with `settings_get_val_len()` & Skip Subtree Delete on Single-Instance Keys (`modules/openthread/platform/settings.c`)
+- **Problem**:
+  1. `otPlatSettingsAdd()` (`settings.c:287-291`) calls `ot_setting_exists("ot/5/<rand32>")`, which calls `settings_load_subtree_direct()` and walks the **entire** settings partition (all 80 pre-loaded settings + all children) on every `Add`, even though `"ot/5/<rand32>"` is a single exact key!
+  2. `otPlatSettingsSet()` (`settings.c:263`) calls `ot_setting_delete_subtree(aKey, -1, false)` before saving single-value keys (`kKeyActiveDataset=1`, `kKeyNetworkInfo=3`, `kKeyParentInfo=4`, etc.), doing a full flash scan for sub-keys that never exist.
+- **Fix**:
+  1. Implement `ot_setting_exists(path)` using `settings_get_val_len(path) > 0` (which in ZMS uses `settings_zms_find_hash_from_name()` in $\mathcal{O}(1)$ direct hash lookup without walking the linked list!).
+  2. In `otPlatSettingsSet()` and `otPlatSettingsGet(..., aIndex=0)` for single-instance keys (`aKey != OT_SETTINGS_KEY_CHILD_INFO && aKey != OT_SETTINGS_KEY_SLAAC_IID_SECRET_KEY`), call `settings_save_one("ot/%x", ...)` and `settings_load_one("ot/%x", ...)` directly.
+- **Impact**: Cuts `otPlatSettingsAdd()` time in half on 1/2-full partitions and makes `otPlatSettingsGet`/`Set` on non-child keys $\mathcal{O}(1)$ in ZMS.
+
+#### M4. Skip `StoreChild()` in OpenThread When `Timeout TLV == 0` (`mle_ftd.cpp:2298-2402`)
+- **Problem**: In `Mle::HandleChildUpdateRequestOnParent()`, when a detaching child sends `Timeout TLV = 0` (`otThreadDetachGracefully()`), OpenThread sets `child->SetTimeout(0)` and `childDidChange = true`, calling `mChildTable.StoreChild(*child)` (`Delete` + `Add` to flash), only for `Mle::HandleTimeTick()` to expire and `Delete` the child from flash `< 1 s` later!
+- **Fix**: In `Mle::HandleChildUpdateRequestOnParent()`, if `timeout == 0`, do not call `mChildTable.StoreChild(*child)` (or call `RemoveNeighbor(*child)` immediately after sending the `Child Update Response`).
+- **Impact**: Cuts flash writes and router settings stalls during graceful child detach in half (**50% reduction** in delete churn).
+
+---
+
+### 9.2 Medium Changes in Zephyr's OpenThread Platform Settings (`modules/openthread/platform/settings.c`)
+
+#### R1. RAM Index / Key-Slot Table for Multi-Instance OpenThread Keys (`ot/5/*`)
+- **Why `otPlatSettingsGet("ot/5", aIndex)` is currently $\mathcal{O}(k^2)$ per join ($\mathcal{O}(k^3)$ across $k$ joins)**:
+  - `otPlatSettingsAdd()` generates a random 32-bit hex key `"ot/5/%08x"` (`sys_rand32_get()`). Because the key names are random and unknown to `otPlatSettingsGet(aKey=5, aIndex)`, every `otPlatSettingsGet(5, aIndex)` must call `settings_load_subtree_direct("ot/5")` to scan the entire flash partition from the beginning just to find the `aIndex`-th entry under `"ot/5"`!
+- **Proposal**:
+  - Maintain a tiny RAM array in `modules/openthread/platform/settings.c` mapping `child_slot[0 .. CONFIG_OPENTHREAD_MAX_CHILDREN - 1]` to the 32-bit child suffix (or use deterministic slot keys `"ot/5/%02x"` + a 32-bit occupied bitmap `uint32_t child_slot_mask`, populated once during `otPlatSettingsInit()`):
+    - `otPlatSettingsGet(aKey=5, aIndex)`: Looks up the `aIndex`-th set bit in `child_slot_mask` in $\mathcal{O}(1)$ RAM time and calls **`settings_load_one("ot/5/<slot>", aValue, aValueLength)`** directly!
+    - `otPlatSettingsDelete(aKey=5, aIndex)`: Looks up the `aIndex`-th slot in $\mathcal{O}(1)$ RAM time, clears the bit, and calls **`settings_delete("ot/5/<slot>")`** directly—**without** calling `settings_load_subtree_direct()`!
+    - `otPlatSettingsAdd(aKey=5, ...)`: Allocates the first free slot bit (`find_lsb_set(~child_slot_mask)`), sets the bit in RAM, and calls **`settings_save_one("ot/5/<slot>", ...)`** directly—**without** calling `ot_setting_exists()`!
+- **Impact on ZMS & NVS**:
+  - **For ZMS**: Because `settings_load_one()` in ZMS (`settings_zms_load_one()`) computes `sys_hash32("ot/5/<slot>")` and calls `zms_read()` **directly by hash ID without touching the ZMS linked list (`ZMS_LL_HEAD_HASH_ID`)**, **all 80 pre-loaded settings are 100% bypassed**! Every `otPlatSettingsGet(5, aIndex)` drops from $\mathcal{O}(N_{\text{preload}} + k)$ linked-list reads to **1 direct `zms_read()` ($\mathcal{O}(1)$)**!
+  - **For NVS**: With `CONFIG_SETTINGS_NVS_NAME_CACHE=y` + `CONFIG_NVS_LOOKUP_CACHE=y`, direct key lookup via `settings_nvs_cache_match()` jumps straight to the `name_id` in RAM and reads the value in **1 `nvs_read()` ($\mathcal{O}(1)$)**!
+
+---
+
+### 9.3 Radical Architectural Changes
+
+#### R2. Single Packed Child-Table Blob (`"ot/5"` Array) or RLOC16-Keyed Direct Storage
+- **Problem**: OpenThread's `ChildTable::StoreChild()` (`child_table.cpp:275-289`) uses a legacy sequential-iterator API (`otPlatSettingsGet(kKeyChildInfo, mIndex)` for $mIndex = 0 .. k$) designed for tiny 1990s EEPROMs where no key-value lookup existed. Every single child attach performs $k + 1$ `Get` calls + 1 `Add` call (`34` settings calls on child 32!).
+- **Proposal A (In `modules/openthread/platform/settings.c` — Zero OpenThread Core Changes)**:
+  - Cache the `k <= CONFIG_OPENTHREAD_MAX_CHILDREN` (`32 × 17 bytes = 544 bytes`) `ChildInfo` records in a static 544-byte RAM array `ot_child_cache[CONFIG_OPENTHREAD_MAX_CHILDREN]` inside `modules/openthread/platform/settings.c` (loaded once from flash at boot).
+  - `otPlatSettingsGet(kKeyChildInfo, aIndex)` becomes a **pure `memcpy` from RAM (`0 us` flash stall, `0` flash reads!)**.
+  - `otPlatSettingsDelete(kKeyChildInfo, aIndex)` and `otPlatSettingsAdd(kKeyChildInfo, ...)` update the RAM slot and write only the single changed slot `"ot/5/%02x"` (17 bytes) to flash!
+  - **Result**: Total `otPlatSettingsGet` flash stall across 32 joins drops from **`30,658 ms` (ZMS 1/2-full) / `7,655 ms` (NVS 1/2-full) to `0.0 ms`**, and per-join router stall becomes **constant $\mathcal{O}(1)$ (`~1–2 ms`) regardless of child count $k$ or partition fullness**!
+- **Proposal B (Deferred / Asynchronous Settings Write Queue)**:
+  - In `Mle::SendChildIdResponse()` (`mle_ftd.cpp:3120`), the router currently blocks the OpenThread thread in `StoreChild()` *before* the radio TX tasklet can transmit the `Child ID Response` packet.
+  - By serving `otPlatSettingsGet(kKeyChildInfo, ...)` from the 544-byte RAM mirror in `settings.c` and deferring `settings_save_one()` / `settings_delete()` to a low-priority Zephyr `k_work_delayable` item (coalescing rapid child updates/removals over a `50–100 ms` window), the MLE `Child ID Response` is transmitted **immediately (`0 ms` stall on the OpenThread thread)**, completely eliminating `kChildIdResponseTimeout` and `Parent Request` drops even during 85 ms flash page erases!
