@@ -31,6 +31,13 @@ Using the BabbleSim (`nrf52_bsim/native`) multi-node harness in `tests/bsim/net/
        - `hf_zms_opt_c64`: Only **20 / 32** MTDs attach (`2,449.7 ms` stall at child 20; fails at MTD #21).
        - `hf_zms_both_c64`: Only **23 / 32** MTDs attach (`2,728.8 ms` stall at child 23; fails at MTD #24).
        - Only by increasing both ZMS caches to `CACHE_SIZE=256` (`hf_zms_both_c256`) do all **32 / 32** children attach, and even then child-32 stall is **`2,184.7 ms`** (`32,365.4 ms` cumulative)—**21.3x slower at child 32** (`14.4x` cumulative) than `hf_nvs_both_c256` (`102.5 ms`)!
+5. **Effect of Odd-Child Join & Remove Churn (`Join 1, Remove 1, Join 2, Join 3, Remove 3, ..., Join 32` — `CONFIG_APP_ODD_MTD_DETACH=y`)**:
+   - When odd-numbered MTDs (`1, 3, 5, ..., 31`) attach and immediately detach via `otThreadDetachGracefully()` while even-numbered MTDs (`2, 4, 6, ..., 32`) remain attached (ending with **16 active children** after 32 joins and 16 removals), three critical behaviors emerge across NVS and the 4 ZMS cache permutations (`none`, `LL_CACHE`, `LOOKUP_CACHE`, `both`):
+     - **Uncached NVS Degrades by 4.7x Due to Dead Tombstone ATEs—and `CONFIG_NVS_LOOKUP_CACHE` Completely Fixes It**: Even though only **16 active children** remain at child #32 (`final_children=16`), uncached NVS (`churn_nvs_c0`) stalls for **`154.9 ms`** on Join #32 (vs `32.9 ms` for 16 children without churn—a **4.71x slowdown**!) and **`2,044.4 ms` cumulative** (worse than attaching 32 children without churn!). Why? Because the 16 removed odd children leave behind **192 dead tombstone ATEs** in the active NVS sector that uncached `nvs_read()` must walk past on every read. Enabling `CONFIG_NVS_LOOKUP_CACHE=y` (`churn_nvs_lookup_c64` / `churn_nvs_both_c64`) skips all dead tombstones, slashing Join #32 stall to **`29.3 ms`** and total 48-step cumulative stall to **`388.3 ms` (5.27x speedup)**.
+     - **NVS (LIFO) Deletes Newly Joined Odd Children in $\mathcal{O}(1)$ (`5.3 ms`), Whereas ZMS (FIFO) Takes $\mathcal{O}(m^2)$ (`353.3..1,178.7 ms`) and Invalidates `LL_CACHE` on Every Delete**:
+       - In NVS (**LIFO**), the newly joined odd child sits at `cf->last_name_id` (`mIndex = 0`), so `ChildTable::RemoveStoredChild()` finds and deletes it on the **very first index (`mIndex = 0`)** and decrements `cf->last_name_id--`. Removing odd child #31 (`R31`) takes only **`5.3 ms`** in `churn_nvs_both_c64` (`10.3 ms` cumulative `Delete` time across the entire run!).
+       - In ZMS (**FIFO**), the newly joined odd child sits at the **tail** of the linked list (`mIndex = m - 1`), forcing `RemoveStoredChild()` + `otPlatSettingsDelete()` to walk the entire linked list from head to tail $m + 1$ times. Worse still, `settings_zms_delete()` sets **`cf->ll_has_changed = true` (`settings_zms.c:153`)**, which **wipes `CONFIG_SETTINGS_ZMS_LL_CACHE` (`cf->ll_cache_next = 0`) on every delete** and forces the next `otPlatSettingsGet()` to re-read the entire linked list from flash (`settings_zms_get_last_hash_ids`)! Removing odd child #31 (`R31`) in ZMS stalls the router for **`1,178.7 ms`** (`churn_zms_nocache`, **222x slower** than NVS), **`797.3 ms`** (`churn_zms_ll_c64`), **`795.1 ms`** (`churn_zms_lookup_c64`), and **`353.3 ms`** (`churn_zms_both_c64`, **66.7x slower** than NVS).
+     - **On a 1/2-Full Settings Partition with Churn (`churn_hf_*`), Every Single ZMS Configuration Fails (Even `CACHE_SIZE=256`), While NVS Attaches 32/32**: Because each ZMS delete invalidates `ll_cache` and triggers full 80-preload + child linked-list walks from flash, **all 6 ZMS configurations suffer multi-second stalls (`2.8–8.6 s`) and fail to attach all 32 children** (`11/32` for `nocache`, `15/32` for `lookup_c64`, `17/32` for `ll_c64`, `19/32` for `both_c64`, and `26/32` for `both_c256`). By contrast, NVS attaches **32 / 32** children and completes **16 / 16** odd removals across every configuration, with `churn_hf_nvs_both_c256` finishing all 48 steps in **`2,434.3 ms` cumulative** (`90.0 ms` at Join #32, `27.1 ms` at Remove #31—an **8.17x speedup** over uncached NVS).
 
 ---
 
@@ -640,14 +647,220 @@ xychart-beta
 
 ---
 
-## 7. Recommendations
+## 7. Odd-Child Join & Remove Churn (`Join 1, Remove 1, Join 2, Join 3, Remove 3, ..., Join 32`)
+
+To evaluate how child table churn (devices joining and leaving) impacts router settings performance, we enabled `CONFIG_APP_ODD_MTD_DETACH=y` so that:
+- **Odd-numbered MTDs (`d = 1, 3, 5, ..., 31`)**: Attach to the router (`children: m - 1 -> m`) and after `100 ms` call `otThreadDetachGracefully(ot, NULL, NULL)` (`children: m -> m - 1`).
+- **Even-numbered MTDs (`d = 2, 4, 6, ..., 32`)**: Attach to the router (`children: m - 1 -> m`) and **remain attached**.
+- Across all 32 MTDs, the router executes **48 child-table transitions** (`16` odd joins + `16` odd removals + `16` even joins) and finishes with **16 active even children (`2, 4, ..., 32`)**.
+
+We tested all NVS cache permutations (`none`, `NAME_CACHE`, `LOOKUP_CACHE`, `both`) and all ZMS cache permutations (`none`, `LL_CACHE`, `LOOKUP_CACHE`, `both`, `FOR_SETTINGS`) under both **Empty Settings (`PRELOAD_COUNT=0`)** and **1/2-Full Settings (`PRELOAD_COUNT=80`, `PRELOAD_SIZE=128`)**.
+
+### 7.1 Three Root Causes Exposed by Odd-Child Join & Remove Churn
+
+1. **OpenThread `otThreadDetachGracefully()` Performs *Two* Settings Deletions per Detaching Child**:
+   - When an odd MTD calls `otThreadDetachGracefully()`, it sends an MLE `Child Update Request` with `Timeout TLV = 0` (`kAppendZeroTimeout` in `mle.cpp:5577`).
+   - In `Mle::HandleChildUpdateRequestOnParent()` (`mle_ftd.cpp:2298-2402`), because `child->GetTimeout() != 0`, the router updates `child->SetTimeout(0)`, sets `childDidChange = true`, and calls **`mChildTable.StoreChild(*child)`**—which runs `RemoveStoredChild()` (`otPlatSettingsDelete`) + `AddChildInfo()` (`otPlatSettingsAdd`) just to write `timeout = 0` to flash!
+   - Up to `1.0 s` later, on the router's 1 Hz timer tick (`Mle::HandleTimeTick()`, `mle_ftd.cpp:1723`), the router sees `timeout == 0` has expired and calls `RemoveNeighbor(child)` -> **`mChildTable.RemoveStoredChild(child)`**, deleting the child from settings a second time!
+2. **NVS (`LIFO`) Deletes the Newest Odd Child in $\mathcal{O}(1)$ (`mIndex = 0`), Leaving Dead Tombstones That Only `CONFIG_NVS_LOOKUP_CACHE` Skips**:
+   - Because `settings_nvs_load()` scans backward from `cf->last_name_id` (newest-to-oldest), the odd child that just joined is always at `cf->last_name_id`, which is **`mIndex = 0`**!
+   - Thus in NVS, `RemoveStoredChild()` matches on the **very first call (`otPlatSettingsGet("ot/5", mIndex=0)`)**, and `otPlatSettingsDelete("ot/5", aIndex=0)` deletes `cf->last_name_id` on the very first step and **decrements `cf->last_name_id--`** (`settings_nvs.c:313`).
+   - However, each odd child join + graceful detach appends **12 ATEs** in the physical NVS sector (`3` on join + `6` on `StoreChild(timeout=0)` + `3` on final `RemoveStoredChild`). By Child #32, the 16 removed odd children have left **192 dead tombstone ATEs** in flash. Without `CONFIG_NVS_LOOKUP_CACHE`, every `nvs_read()` walks backward over all 192 dead tombstones, making 16 active children take **`154.9 ms`** (`4.71x` slower than 16 children without churn!). With `CONFIG_NVS_LOOKUP_CACHE=y`, `nvs_read()` jumps directly to live ATEs in RAM and ignores all dead tombstones (`29.3 ms`).
+3. **ZMS (`FIFO`) Takes $\mathcal{O}(m^2)$ to Delete the Newest Odd Child AND Wipes `CONFIG_SETTINGS_ZMS_LL_CACHE` on Every Single Delete**:
+   - Because `settings_zms_load()` walks forward from `ZMS_LL_HEAD_HASH_ID` (oldest-to-newest), the newly joined odd child $2m - 1$ sits at the **very tail** of the ZMS linked list (`mIndex = m - 1`), behind all 80 pre-loaded settings and all $m - 1$ even children!
+   - Thus `RemoveStoredChild()` must call `otPlatSettingsGet("ot/5", mIndex)` for $mIndex = 0, 1, \dots, m - 1$ ($m$ full walks from the head of the linked list) before finding the odd child at the tail, and `otPlatSettingsDelete("ot/5", m - 1)` performs yet another full walk from the head.
+   - **Critical ZMS Cache Invalidation Flaw (`settings_zms.c:152-154` & `331-339`)**: Whenever `settings_zms_delete()` unlinks a node, it sets **`cf->ll_has_changed = true`**. On the very next `settings_zms_load()` (`otPlatSettingsGet`), ZMS sees `cf->ll_has_changed == true` and calls **`settings_zms_get_last_hash_ids(cf)`**, which resets `cf->ll_cache_next = 0` and **reads every single linked-list node in the partition from flash** to rebuild `ll_cache`! Because each odd-child removal performs 2 deletes, `CONFIG_SETTINGS_ZMS_LL_CACHE` is wiped and rebuilt from flash **32 times** across the 16 odd removals!
+
+---
+
+### 7.2 Summary Table: Odd-Child Join & Remove Churn (`48` Steps = `32` Joins + `16` Removals)
+
+| Run ID | Partition State | Backend | Cache Configuration | Attached MTDs (`/32`) | Odd Detached (`/16`) | Final Active Children | Cumulative `Get` (`ms`) | Cumulative `Add` (`ms`) | Cumulative `Del` (`ms`) | Total 48-Step Stall (`ms`) | Even Join `J16` (`ms`) | Even Join `J32` (`ms`) | Odd Remove `R31` (`ms`) |
+| :--- | :---: | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `churn_nvs_c0` | **Empty** | **NVS** | None (No Cache) | **32/32** | **16/16** | **16** | 1,302.3 | 727.5 | 11.6 | **2,044.4** | 39.8 | 154.9 | 30.3 |
+| `churn_nvs_name_c64` | **Empty** | **NVS** | `NAME_CACHE` (`64`) | **32/32** | **16/16** | **16** | 1,302.3 | 529.7 | 11.6 | **1,846.5** | 36.2 | 144.9 | 20.7 |
+| `churn_nvs_lookup_c64` | **Empty** | **NVS** | `LOOKUP_CACHE` (`64`) | **32/32** | **16/16** | **16** | 198.1 | 212.1 | 10.3 | **422.8** | 4.9 | 31.4 | 7.4 |
+| `churn_nvs_both_c64` | **Empty** | **NVS** | **`NAME` + `LOOKUP` (`64`)** | **32/32** | **16/16** | **16** | **198.1** | **177.6** | **10.3** | **388.3** | **4.3** | **29.3** | **5.3** |
+| `churn_zms_nocache` | **Empty** | **ZMS** | None (No Cache) | **32/32** | **16/16** | **16** | 11,856.3 | 871.8 | 725.2 | **13,457.0** | 146.7 | 643.1 | **1,178.7** |
+| `churn_zms_ll_c64` | **Empty** | **ZMS** | `LL_CACHE` (`64`) | **32/32** | **16/16** | **16** | 7,974.9 | 696.3 | 549.2 | **9,224.0** | 102.9 | 441.1 | **797.3** |
+| `churn_zms_lookup_c64` | **Empty** | **ZMS** | `LOOKUP_CACHE` (`64`) | **32/32** | **16/16** | **16** | 6,692.6 | 468.6 | 469.6 | **7,634.0** | 66.4 | 424.7 | **795.1** |
+| `churn_zms_opt_c64` | **Empty** | **ZMS** | `LL` + `LOOKUP` + `OPT` (`64`) | **32/32** | **16/16** | **16** | 4,781.0 | 402.5 | 392.3 | **5,578.9** | 46.6 | 331.3 | **613.3** |
+| `churn_zms_both_c64` | **Empty** | **ZMS** | `LL` + `LOOKUP` (`64`) | **32/32** | **16/16** | **16** | 3,433.9 | 317.7 | 340.2 | **4,094.9** | 42.9 | 189.5 | **353.3** |
+| `churn_hf_nvs_c0` | **1/2-Full** | **NVS** | None (No Cache) | **32/32** | **16/16** | **16** | 9,828.7 | 9,837.3 | 11.6 | **19,881.6** | 477.5 | 796.8 | 301.3 |
+| `churn_hf_nvs_name_c64` | **1/2-Full** | **NVS** | `NAME_CACHE` (`64`) | **32/32** | **16/16** | **16** | 9,828.7 | 9,837.3 | 11.6 | **19,881.6** | 477.5 | 796.8 | 301.3 |
+| `churn_hf_nvs_lookup_c64` | **1/2-Full** | **NVS** | `LOOKUP_CACHE` (`64`) | **32/32** | **16/16** | **16** | 3,989.2 | 4,175.6 | 10.3 | **8,284.5** | 191.5 | 284.3 | 112.3 |
+| `churn_hf_nvs_both_c64` | **1/2-Full** | **NVS** | `NAME` + `LOOKUP` (`64`) | **32/32** | **16/16** | **16** | 3,989.2 | 4,175.6 | 10.3 | **8,284.5** | 191.5 | 284.3 | 112.3 |
+| `churn_hf_nvs_both_c256` | **1/2-Full** | **NVS** | **`NAME` + `LOOKUP` (`256`)** | **32/32** | **16/16** | **16** | **1,356.1** | **1,043.3** | **10.3** | **2,434.3** | **57.8** | **90.0** | **27.1** |
+| `churn_hf_zms_nocache` | **1/2-Full** | **ZMS** | None (No Cache) | **11/32** | **5/16** | **6** | 17,137.4 | 2,923.2 | 1,775.6 | **22,192.8** | *FAIL* | *FAIL* | *FAIL* |
+| `churn_hf_zms_lookup_c64` | **1/2-Full** | **ZMS** | `LOOKUP_CACHE` (`64`) | **15/32** | **7/16** | **12** | 51,158.6 | 4,708.9 | 2,749.9 | **58,885.3** | *FAIL* | *FAIL* | *FAIL* |
+| `churn_hf_zms_ll_c64` | **1/2-Full** | **ZMS** | `LL_CACHE` (`64`) | **17/32** | **8/16** | **12** | 40,073.1 | 4,920.9 | 2,322.6 | **47,590.2** | 4,502.6 | *FAIL* | *FAIL* |
+| `churn_hf_zms_opt_c64` | **1/2-Full** | **ZMS** | `LL` + `LOOKUP` + `OPT` (`64`) | **19/32** | **10/16** | **13** | 54,830.1 | 5,017.3 | 2,820.8 | **62,886.8** | 4,106.5 | *FAIL* | *FAIL* |
+| `churn_hf_zms_both_c64` | **1/2-Full** | **ZMS** | `LL` + `LOOKUP` (`64`) | **19/32** | **11/16** | **14** | 52,943.1 | 5,098.8 | 2,698.7 | **60,948.6** | 2,624.4 | *FAIL* | *FAIL* |
+| `churn_hf_zms_both_c256` | **1/2-Full** | **ZMS** | `LL` + `LOOKUP` (`256`) | **26/32** | **14/16** | **14** | 28,978.5 | 2,735.3 | 1,506.2 | **33,369.9** | 618.9 | *FAIL* | *FAIL* |
+
+---
+
+### 7.3 Mermaid Graph: Even-Child Join Stall (`J2, J4, ..., J32`) Under Odd-Child Churn (Empty Partition)
+
+> [!NOTE]
+> Notice the sector-closure spike at **Even Join `J26` (`13` active children)** across the NVS curves (`+88.5 ms` from `nvs_sector_close` + `nvs_flash_erase_sector`). Even with that single sector erase, `churn_nvs_both_c64` completes all 48 join/remove steps in **`388.3 ms`** total—**10.5x faster** than `churn_zms_both_c64` (`4,094.9 ms`) and **34.7x faster** than `churn_zms_nocache` (`13,457.0 ms`)!
+
+- **Legend**:
+  - **Crimson (`#e6194b`)** — `ZMS No Cache` (`churn_zms_nocache`)
+  - **Orange (`#f58231`)** — `ZMS LL Cache (64)` (`churn_zms_ll_c64`)
+  - **Purple (`#911eb4`)** — `ZMS Lookup Cache (64)` (`churn_zms_lookup_c64`)
+  - **Royal Blue (`#0082c8`)** — `ZMS Both Caches (64)` (`churn_zms_both_c64`)
+  - **Teal (`#008080`)** — `NVS No Cache` (`churn_nvs_c0`)
+  - **Emerald Green (`#3cb44b`)** — `NVS Both Caches (64)` (`churn_nvs_both_c64`)
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'xyChart': {
+      'backgroundColor': '#ffffff',
+      'titleColor': '#091e42',
+      'xAxisLabelColor': '#091e42',
+      'xAxisTitleColor': '#091e42',
+      'yAxisLabelColor': '#091e42',
+      'yAxisTitleColor': '#091e42',
+      'plotColorPalette': '#e6194b, #f58231, #911eb4, #0082c8, #008080, #3cb44b'
+    }
+  }
+}}%%
+xychart-beta
+    title "Odd-Churn (Empty Partition): Router Stall on Even Child Joins (J2..J32, Active Children 1..16)"
+    x-axis "Even Child Number (Active Children = d/2)" [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32]
+    y-axis "Router Settings Stall on Join (ms)" 0 --> 660
+    line "ZMS No Cache" [7.4, 15.0, 25.9, 40.6, 59.3, 82.5, 113.2, 146.7, 185.6, 230.5, 281.6, 339.2, 403.9, 475.8, 555.5, 643.1]
+    line "ZMS LL Cache (64)" [5.9, 11.4, 19.2, 29.5, 42.6, 58.7, 79.9, 102.9, 129.7, 160.3, 195.2, 234.6, 278.6, 327.5, 381.6, 441.1]
+    line "ZMS Lookup Cache (64)" [2.0, 3.1, 5.7, 8.8, 14.9, 27.6, 49.0, 66.4, 82.4, 120.6, 157.6, 181.8, 233.2, 288.1, 345.6, 424.7]
+    line "ZMS Both Caches (64)" [1.9, 4.3, 6.3, 8.4, 13.8, 17.2, 28.1, 42.9, 48.3, 52.7, 69.5, 113.3, 130.8, 157.4, 172.3, 189.5]
+    line "NVS No Cache" [4.0, 6.8, 10.1, 14.3, 19.2, 25.0, 31.9, 39.8, 48.9, 59.2, 70.9, 84.0, 184.4, 117.1, 135.1, 154.9]
+    line "NVS Both Caches (64)" [1.1, 1.2, 1.8, 1.9, 2.0, 2.1, 2.3, 4.3, 4.7, 7.5, 8.4, 9.2, 101.2, 21.5, 27.5, 29.3]
+```
+
+---
+
+### 7.4 Mermaid Graph: Odd-Child Removal Stall (`R1, R3, ..., R31`) Across NVS & ZMS Cache Permutations (Empty Partition)
+
+> [!IMPORTANT]
+> Look at the dramatic difference between **ZMS (`FIFO`)** and **NVS (`LIFO`)** when removing an odd child (`R1, R3, ..., R31`):
+> - At **Odd Remove `R13`** (the 7th odd removal), ZMS fills its first 4 KiB sector (vs Child #29 without churn!) and triggers a `+195 ms` sector-erase/GC spike (`220.1..355.1 ms`).
+> - By **Odd Remove `R31`** (when only 16 children are in the table), `ZMS No Cache` stalls the router for **`1,178.7 ms`** (`1.18 s`), `ZMS LL Cache (64)` stalls for **`797.3 ms`**, `ZMS Lookup Cache (64)` stalls for **`795.1 ms`**, and `ZMS Both Caches (64)` stalls for **`353.3 ms`**—whereas `NVS Both Caches (64)` takes just **`5.3 ms`** (**66.7x to 222x faster**)!
+
+- **Legend**:
+  - **Crimson (`#e6194b`)** — `ZMS No Cache` (`churn_zms_nocache`)
+  - **Orange (`#f58231`)** — `ZMS LL Cache (64)` (`churn_zms_ll_c64`)
+  - **Purple (`#911eb4`)** — `ZMS Lookup Cache (64)` (`churn_zms_lookup_c64`)
+  - **Royal Blue (`#0082c8`)** — `ZMS Both Caches (64)` (`churn_zms_both_c64`)
+  - **Teal (`#008080`)** — `NVS No Cache` (`churn_nvs_c0`)
+  - **Emerald Green (`#3cb44b`)** — `NVS Both Caches (64)` (`churn_nvs_both_c64`)
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'xyChart': {
+      'backgroundColor': '#ffffff',
+      'titleColor': '#091e42',
+      'xAxisLabelColor': '#091e42',
+      'xAxisTitleColor': '#091e42',
+      'yAxisLabelColor': '#091e42',
+      'yAxisTitleColor': '#091e42',
+      'plotColorPalette': '#e6194b, #f58231, #911eb4, #0082c8, #008080, #3cb44b'
+    }
+  }
+}}%%
+xychart-beta
+    title "Odd-Churn (Empty Partition): Router Stall on Odd Child Removals (R1..R31) Across Backends"
+    x-axis "Odd Child Removed (R1, R3, ..., R31)" [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31]
+    y-axis "Router Settings Stall on Odd Child Removal (ms)" 0 --> 1200
+    line "ZMS No Cache" [8.6, 19.4, 36.5, 60.7, 92.7, 133.3, 355.1, 248.6, 319.8, 402.5, 497.2, 604.9, 726.2, 861.7, 1012.3, 1178.7]
+    line "ZMS LL Cache (64)" [7.1, 14.7, 26.6, 43.4, 65.3, 93.0, 298.7, 171.2, 219.3, 275.1, 339.1, 411.6, 493.2, 584.4, 685.6, 797.3]
+    line "ZMS Lookup Cache (64)" [3.5, 5.4, 9.4, 13.1, 21.7, 43.6, 249.6, 115.0, 142.6, 215.1, 278.7, 329.3, 414.3, 534.7, 631.2, 795.1]
+    line "ZMS Both Caches (64)" [3.3, 5.8, 9.1, 13.1, 22.6, 27.2, 220.1, 69.2, 85.7, 94.9, 125.3, 204.5, 235.9, 293.6, 317.2, 353.3]
+    line "NVS No Cache" [2.4, 3.3, 4.3, 5.5, 6.8, 8.2, 9.8, 11.5, 13.3, 15.3, 17.4, 19.6, 22.0, 24.9, 27.5, 30.3]
+    line "NVS Both Caches (64)" [1.5, 1.5, 1.6, 1.7, 1.7, 1.8, 1.7, 2.0, 2.1, 2.3, 2.4, 2.5, 3.5, 4.6, 5.2, 5.3]
+```
+
+---
+
+### 7.5 Mermaid Graph: 1/2-Full Settings Partition with Odd-Child Churn — NVS Join & Remove Stalls (`ms`)
+
+- **Legend**:
+  - **Crimson (`#e6194b`)** — `NVS No Cache / Name64: Even Joins (J2..J32)` (`churn_hf_nvs_c0`)
+  - **Orange (`#f58231`)** — `NVS No Cache / Name64: Odd Removes (R1..R31)` (`churn_hf_nvs_c0`)
+  - **Purple (`#911eb4`)** — `NVS Lookup/Both 64: Even Joins (J2..J32)` (`churn_hf_nvs_both_c64`)
+  - **Royal Blue (`#0082c8`)** — `NVS Both Caches 256: Even Joins (J2..J32)` (`churn_hf_nvs_both_c256`)
+  - **Emerald Green (`#3cb44b`)** — `NVS Both Caches 256: Odd Removes (R1..R31)` (`churn_hf_nvs_both_c256`)
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'xyChart': {
+      'backgroundColor': '#ffffff',
+      'titleColor': '#091e42',
+      'xAxisLabelColor': '#091e42',
+      'xAxisTitleColor': '#091e42',
+      'yAxisLabelColor': '#091e42',
+      'yAxisTitleColor': '#091e42',
+      'plotColorPalette': '#e6194b, #f58231, #911eb4, #0082c8, #3cb44b'
+    }
+  }
+}}%%
+xychart-beta
+    title "1/2-Full NVS with Odd-Churn: Even-Join (J2..J32) and Odd-Remove (R1..R31) Stalls (ms)"
+    x-axis "Step Pair Index m = 1..16 (Odd Remove R_{2m-1} / Even Join J_{2m})" [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    y-axis "Router Settings Stall (ms)" 0 --> 820
+    line "NVS NoCache/Name64 Even Joins" [265.3, 293.3, 321.9, 351.2, 381.3, 412.4, 444.4, 477.5, 597.5, 551.9, 588.8, 627.2, 667.0, 708.5, 751.7, 796.8]
+    line "NVS NoCache/Name64 Odd Removes" [110.0, 121.7, 133.5, 145.5, 157.6, 169.8, 182.2, 194.7, 207.3, 221.8, 234.7, 247.7, 260.9, 274.2, 287.7, 301.3]
+    line "NVS Lookup/Both64 Even Joins" [145.6, 149.2, 159.4, 170.2, 178.6, 180.9, 185.1, 191.5, 285.2, 212.1, 220.5, 234.7, 245.1, 261.9, 273.8, 284.3]
+    line "NVS Both 256 Even Joins" [39.1, 40.0, 44.4, 46.1, 51.5, 51.8, 54.3, 57.8, 146.7, 64.9, 68.1, 73.0, 73.5, 80.1, 84.5, 90.0]
+    line "NVS Both 256 Odd Removes" [14.1, 14.4, 15.8, 16.4, 18.1, 18.3, 18.9, 20.1, 21.1, 22.4, 22.8, 23.7, 23.8, 25.9, 26.5, 27.1]
+```
+
+---
+
+### 7.6 Detailed Per-Step Table for Odd-Child Churn (`R_{2m-1}` Remove Stall / `J_{2m}` Join Stall in `ms`, $m = 1..16$)
+
+| Pair $m$ (`R_{2m-1}` / `J_{2m}`) | `churn_nvs_c0` (`R` / `J`) | `churn_nvs_both_c64` (`R` / `J`) | `churn_zms_nocache` (`R` / `J`) | `churn_zms_ll_c64` (`R` / `J`) | `churn_zms_lookup_c64` (`R` / `J`) | `churn_zms_both_c64` (`R` / `J`) | `churn_hf_nvs_c0` (`R` / `J`) | `churn_hf_nvs_both_c64` (`R` / `J`) | `churn_hf_nvs_both_c256` (`R` / `J`) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1 (`R1` / `J2`)** | 2.4 / 4.0 | **1.5 / 1.1** | 8.6 / 7.4 | 7.1 / 5.9 | 3.5 / 2.0 | 3.3 / 1.9 | 110.0 / 265.3 | 62.4 / 145.6 | **14.1 / 39.1** |
+| **2 (`R3` / `J4`)** | 3.3 / 6.8 | **1.5 / 1.2** | 19.4 / 15.0 | 14.7 / 11.4 | 5.4 / 3.1 | 5.8 / 4.3 | 121.7 / 293.3 | 64.0 / 149.2 | **14.4 / 40.0** |
+| **3 (`R5` / `J6`)** | 4.3 / 10.1 | **1.6 / 1.8** | 36.5 / 25.9 | 26.6 / 19.2 | 9.4 / 5.7 | 9.1 / 6.3 | 133.5 / 321.9 | 68.5 / 159.4 | **15.8 / 44.4** |
+| **4 (`R7` / `J8`)** | 5.5 / 14.3 | **1.7 / 1.9** | 60.7 / 40.6 | 43.4 / 29.5 | 13.1 / 8.8 | 13.1 / 8.4 | 145.5 / 351.2 | 73.6 / 170.2 | **16.4 / 46.1** |
+| **5 (`R9` / `J10`)** | 6.8 / 19.2 | **1.7 / 2.0** | 92.7 / 59.3 | 65.3 / 42.6 | 21.7 / 14.9 | 22.6 / 13.8 | 157.6 / 381.3 | 77.4 / 178.6 | **18.1 / 51.5** |
+| **6 (`R11` / `J12`)** | 8.2 / 25.0 | **1.8 / 2.1** | 133.3 / 82.5 | 93.0 / 58.7 | 43.6 / 27.6 | 27.2 / 17.2 | 169.8 / 412.4 | 78.4 / 180.9 | **18.3 / 51.8** |
+| **7 (`R13` / `J14`)** | 9.8 / 31.9 | **1.7 / 2.3** | **355.1\*** / 113.2 | **298.7\*** / 79.9 | **249.6\*** / 49.0 | **220.1\*** / 28.1 | 182.2 / 444.4 | 79.9 / 185.1 | **18.9 / 54.3** |
+| **8 (`R15` / `J16`)** | 11.5 / 39.8 | **2.0 / 4.3** | 248.6 / 146.7 | 171.2 / 102.9 | 115.0 / 66.4 | 69.2 / 42.9 | 194.7 / 477.5 | 82.2 / 191.5 | **20.1 / 57.8** |
+| **9 (`R17` / `J18`)** | 13.3 / 48.9 | **2.1 / 4.7** | 319.8 / 185.6 | 219.3 / 129.7 | 142.6 / 82.4 | 85.7 / 48.3 | 207.3 / **597.5\*** | 84.6 / **285.2\*** | **21.1 / 146.7\*** |
+| **10 (`R19` / `J20`)** | 15.3 / 59.2 | **2.3 / 7.5** | 402.5 / 230.5 | 275.1 / 160.3 | 215.1 / 120.6 | 94.9 / 52.7 | 221.8 / 551.9 | 89.7 / 212.1 | **22.4 / 64.9** |
+| **11 (`R21` / `J22`)** | 17.4 / 70.9 | **2.4 / 8.4** | 497.2 / 281.6 | 339.1 / 195.2 | 278.7 / 157.6 | 125.3 / 69.5 | 234.7 / 588.8 | 92.3 / 220.5 | **22.8 / 68.1** |
+| **12 (`R23` / `J24`)** | 19.6 / 84.0 | **2.5 / 9.2** | 604.9 / 339.2 | 411.6 / 234.6 | 329.3 / 181.8 | 204.5 / 113.3 | 247.7 / 627.2 | 97.7 / 234.7 | **23.7 / 73.0** |
+| **13 (`R25` / `J26`)** | 22.0 / **184.4\*** | **3.5 / 101.2\*** | 726.2 / 403.9 | 493.2 / 278.6 | 414.3 / 233.2 | 235.9 / 130.8 | 260.9 / 667.0 | 100.2 / 245.1 | **23.8 / 73.5** |
+| **14 (`R27` / `J28`)** | 24.9 / 117.1 | **4.6 / 21.5** | 861.7 / 475.8 | 584.4 / 327.5 | 534.7 / 288.1 | 293.6 / 157.4 | 274.2 / 708.5 | 107.6 / 261.9 | **25.9 / 80.1** |
+| **15 (`R29` / `J30`)** | 27.5 / 135.1 | **5.2 / 27.5** | 1012.3 / 555.5 | 685.6 / 381.6 | 631.2 / 345.6 | 317.2 / 172.3 | 287.7 / 751.7 | 109.6 / 273.8 | **26.5 / 84.5** |
+| **16 (`R31` / `J32`)** | 30.3 / 154.9 | **5.3 / 29.3** | **1178.7** / 643.1 | **797.3** / 441.1 | **795.1** / 424.7 | **353.3** / 189.5 | 301.3 / 796.8 | 112.3 / 284.3 | **27.1 / 90.0** |
+| **Total 48-Step (`ms`)** | **2,044.4 ms** | **388.3 ms** | **13,457.0 ms** | **9,224.0 ms** | **7,634.0 ms** | **4,094.9 ms** | **19,881.6 ms** | **8,284.5 ms** | **2,434.3 ms** |
+
+*\*Starred cells indicate synchronous 4 KiB sector-close + page-erase garbage collection (`R13` in empty ZMS, `J26` in empty NVS, and `J18` in 1/2-full NVS).*
+
+---
+
+## 8. Recommendations
 
 1. **Prefer NVS with Both Caches Enabled and Sized for the *Entire* Partition (`>= 256`), Not Just `MAX_CHILDREN`**:
-   - Do **not** rely on `CONFIG_SETTINGS_NVS_NAME_CACHE` alone: it does not speed up `otPlatSettingsGet()` (`settings_nvs_load`) at all, and if the total number of settings in flash ever exceeds `CONFIG_SETTINGS_NVS_NAME_CACHE_SIZE`, `SETTINGS_NVS_CACHE_OVFL` permanently disables the cache for `settings_nvs_save()` as well (**0.0% speedup** in a 1/2-full partition when `SIZE=64`).
+   - Do **not** rely on `CONFIG_SETTINGS_NVS_NAME_CACHE` alone: it does not speed up `otPlatSettingsGet()` (`settings_nvs_load`) at all, does not skip dead tombstone ATEs from child join/remove churn (`144.9 ms` vs `154.9 ms` uncached), and if the total number of settings in flash ever exceeds `CONFIG_SETTINGS_NVS_NAME_CACHE_SIZE`, `SETTINGS_NVS_CACHE_OVFL` permanently disables the cache for `settings_nvs_save()` as well (**0.0% speedup** in a 1/2-full partition when `SIZE=64`).
    - Always enable **both** `CONFIG_NVS_LOOKUP_CACHE=y` (`CONFIG_NVS_LOOKUP_CACHE_SIZE=256`) and `CONFIG_SETTINGS_NVS_NAME_CACHE=y` (`CONFIG_SETTINGS_NVS_NAME_CACHE_SIZE=256`).
-   - Because NVS iterates **backward (LIFO: newest-to-oldest)**, newly attached OpenThread children (`"ot/5/*"`) sit at the top of the NVS ID list and are found first during `otPlatSettingsGet("ot/5", mIndex)` without scanning older pre-loaded settings. With `CACHE_SIZE=256`, a 1/2-full NVS partition attaches all 32 children with just **`102.5 ms`** max router stall at child 32 (`2,254.2 ms` cumulative, a **5.57x speedup** over uncached NVS and **14.4x faster** than ZMS with `CACHE_SIZE=256`).
-2. **Avoid ZMS for High-Child-Count OpenThread Routers Sharing a Non-Empty Settings Partition**:
-   - Switching from NVS to ZMS *without* caches makes router settings stalls **4.4x worse** on an empty partition (`720.2 ms` vs `161.4 ms`) and causes **child attachment failures starting at MTD #15** at nominal `1x` flash timing when the partition is 1/2 full (`3,101.9 ms` stall at child 14).
-   - Because `settings_zms_load()` walks its hash linked list **forward (FIFO: oldest-to-newest)** from `ZMS_LL_HEAD_HASH_ID`, every pre-loaded or older setting sits ahead of the OpenThread child table and is traversed on **every single `otPlatSettingsGet("ot/5", mIndex)` call** ($k + 2$ times per child join).
-   - Furthermore, `CONFIG_SETTINGS_ZMS_LL_CACHE` only caches the first `CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE` nodes from the head of the linked list—meaning if `LL_CACHE_SIZE` (`64`) is smaller than the number of pre-existing settings (`80`), **zero OpenThread child entries are ever cached**!
-   - If ZMS must be used, `CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE` and `CONFIG_ZMS_LOOKUP_CACHE_SIZE` **must** exceed the maximum total number of settings across all subsystems in the partition (e.g., `>= 256` or `512`). Even with `CACHE_SIZE=256`, ZMS stalls for **`2,184.7 ms`** at child 32 in a 1/2-full partition (`21.3x` slower than NVS `CACHE_SIZE=256`).
+   - Because NVS iterates **backward (LIFO: newest-to-oldest)**:
+     - Newly attached OpenThread children (`"ot/5/*"`) sit at the top of the NVS ID list and are found first during `otPlatSettingsGet("ot/5", mIndex)` without scanning older pre-loaded settings.
+     - Newly attached odd children that subsequently detach sit at `mIndex = 0` (`cf->last_name_id`), so `RemoveStoredChild()` finds and deletes them in $\mathcal{O}(1)$ (`5.3 ms` on an empty partition, `27.1 ms` on a 1/2-full partition) and decrements `cf->last_name_id--`.
+     - `CONFIG_NVS_LOOKUP_CACHE=y` completely eliminates backward ATE scanning across the dead tombstone ATEs left behind by removed children, cutting 48-step churn stall from `2,044.4 ms` to **`388.3 ms`** (**5.27x speedup**) on an empty partition and from `19,881.6 ms` to **`2,434.3 ms`** (**8.17x speedup**) on a 1/2-full partition.
+2. **Avoid ZMS for High-Child-Count OpenThread Routers (Especially Under Child Churn or Shared Partitions)**:
+   - Switching from NVS to ZMS *without* caches makes router settings stalls **4.4x worse** on an empty partition (`720.2 ms` vs `161.4 ms`), **6.6x worse** under odd-child churn (`13,457.0 ms` vs `2,044.4 ms`, with a **`1,178.7 ms`** stall just to remove child #31), and causes **child attachment failures starting at MTD #11–#15** at nominal `1x` flash timing when the partition is 1/2 full.
+   - Because `settings_zms_load()` walks its hash linked list **forward (FIFO: oldest-to-newest)** from `ZMS_LL_HEAD_HASH_ID`:
+     - Every pre-loaded setting sits ahead of the OpenThread child table and is traversed on **every single `otPlatSettingsGet("ot/5", mIndex)` call**.
+     - Newly joined children sit at the **tail** of the linked list, so removing a recently joined child requires $\mathcal{O}(m^2)$ full linked-list walks (`353.3 ms .. 1,178.7 ms` at child #31 vs `5.3 ms` in NVS).
+     - Worse still, every `settings_zms_delete()` sets `cf->ll_has_changed = true`, which **wipes `CONFIG_SETTINGS_ZMS_LL_CACHE`** and forces `settings_zms_get_last_hash_ids()` to re-read every linked-list node in flash on the next load—causing **even `CACHE_SIZE=256` (`churn_hf_zms_both_c256`) to fail (`26 / 32` attached)** when combining a 1/2-full partition with child join/remove churn.

@@ -110,15 +110,25 @@ static void run(otInstance *ot)
 #if defined(CONFIG_SOC_SERIES_BSIM_NRFXX)
 #include "bsim_args_runner.h"
 
+static unsigned int mtd_device_nbr(void)
+{
+	return bsim_args_get_global_device_nbr();
+}
+
 static uint32_t join_delay_ms(void)
 {
 	/* Device 0 is the router; MTD n joins at base + (n - 1) * stagger. */
-	unsigned int n = bsim_args_get_global_device_nbr();
+	unsigned int n = mtd_device_nbr();
 
 	return CONFIG_APP_JOIN_DELAY_MS +
 	       (n > 0 ? n - 1 : 0) * CONFIG_APP_JOIN_STAGGER_MS;
 }
 #else
+static unsigned int mtd_device_nbr(void)
+{
+	return 1;
+}
+
 static uint32_t join_delay_ms(void)
 {
 	return CONFIG_APP_JOIN_DELAY_MS;
@@ -145,6 +155,7 @@ static void run(otInstance *ot)
 	int err;
 	int64_t start;
 	bool attached = false;
+	bool detaching = false;
 	bool reported_timeout = false;
 
 	LOG_INF("RESULT mtd join_delay ms=%u", delay);
@@ -171,15 +182,27 @@ static void run(otInstance *ot)
 		openthread_mutex_unlock();
 		dt = k_uptime_get() - start;
 
-		if (!attached && role == OT_DEVICE_ROLE_CHILD) {
+		if (!attached && !detaching && role == OT_DEVICE_ROLE_CHILD) {
 			LOG_INF("RESULT mtd attached ms=%lld parent_resp_ms=%lld",
 				dt, parent_resp_ms);
 			attached = true;
-		} else if (attached && role != OT_DEVICE_ROLE_CHILD) {
+			if (IS_ENABLED(CONFIG_APP_ODD_MTD_DETACH) &&
+			    (mtd_device_nbr() & 1U) != 0U) {
+				k_msleep(POLL_MS * 2);
+				openthread_mutex_lock();
+				(void)otThreadDetachGracefully(ot, NULL, NULL);
+				openthread_mutex_unlock();
+				detaching = true;
+			}
+		} else if (detaching && attached && role != OT_DEVICE_ROLE_CHILD) {
+			LOG_INF("RESULT mtd odd_detached role=%s ms=%lld",
+				role_str(role), dt);
+			attached = false;
+		} else if (!detaching && attached && role != OT_DEVICE_ROLE_CHILD) {
 			LOG_WRN("RESULT mtd detached role=%s ms=%lld",
 				role_str(role), dt);
 			attached = false;
-		} else if (!attached && !reported_timeout &&
+		} else if (!attached && !detaching && !reported_timeout &&
 			   dt > CONFIG_APP_ATTACH_TIMEOUT_MS) {
 			LOG_ERR("RESULT mtd timeout ms=%lld parent_resp_ms=%lld",
 				dt, parent_resp_ms);
