@@ -1,0 +1,25 @@
+# Copyright (c) 2026
+# SPDX-License-Identifier: Apache-2.0
+
+mainmenu "OpenThread Platform Settings Test"
+
+config OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX
+	bool "RAM index for multi-instance settings"
+	default y
+	help
+	  Enable RAM index cache for multi-instance settings keys.
+
+config OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX_SIZE
+	int "Size of RAM index for multi-instance settings"
+	default 40
+	depends on OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX
+	help
+	  Number of entries in the RAM index table.
+
+config OPENTHREAD_PLATFORM_LOG_LEVEL
+	int "Platform log level"
+	default 0
+	help
+	  Log level for OpenThread Zephyr platform.
+
+source "Kconfig.zephyr"

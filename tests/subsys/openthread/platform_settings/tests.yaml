@@ -1,0 +1,29 @@
+common:
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+  tags:
+    - openthread
+    - settings
+tests:
+  openthread.platform.settings.nvs:
+    extra_configs:
+      - CONFIG_SETTINGS_NVS=y
+  openthread.platform.settings.zms:
+    extra_configs:
+      - CONFIG_SETTINGS_NVS=n
+      - CONFIG_NVS=n
+      - CONFIG_ZMS=y
+      - CONFIG_SETTINGS_ZMS=y
+  openthread.platform.settings.no_ram_index:
+    extra_configs:
+      - CONFIG_SETTINGS_NVS=y
+      - CONFIG_OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX=n
+  openthread.platform.settings.small_ram_index:
+    extra_configs:
+      - CONFIG_SETTINGS_NVS=y
+      - CONFIG_OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX=y
+      - CONFIG_OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX_SIZE=10
+
