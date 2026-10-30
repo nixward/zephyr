@@ -91,6 +91,15 @@ config SETTINGS_ZMS_LL_CACHE_SIZE
 	help
 	  Number of entries in Settings ZMS linked list cache.
 
+config SETTINGS_ZMS_LL_CACHE_INPLACE_DELETE
+	bool "Update ZMS linked list cache in-place on delete"
+	default y
+	depends on SETTINGS_ZMS_LL_CACHE && !SETTINGS_ZMS_NO_LL_DELETE
+	help
+	  Update the in-RAM linked list cache directly when deleting a
+	  setting instead of invalidating and reloading the entire linked
+	  list cache from flash on the next load operation.
+
 config SETTINGS_ZMS_FORCE_MOUNT
 	bool "ZMS force mount"
 	help
