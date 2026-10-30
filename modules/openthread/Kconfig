@@ -164,6 +164,25 @@ config OPENTHREAD_RADIO_WORKQUEUE_PRIORITY
 	default 0 if OPENTHREAD_THREAD_PREEMPTIVE
 	default 7
 
+config OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX
+	bool "RAM index for multi-instance OpenThread settings keys"
+	default y
+	help
+	  Maintain an in-RAM index of multi-instance settings keys (such as child table
+	  entries). This eliminates quadratic and cubic flash scans during child
+	  table iteration and enables O(1) direct settings lookups and deletions.
+
+config OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX_SIZE
+	int "Maximum number of multi-instance settings entries in RAM index"
+	default 40 if OPENTHREAD_MAX_CHILDREN <= 32
+	default 80 if OPENTHREAD_MAX_CHILDREN <= 64
+	default 160 if OPENTHREAD_MAX_CHILDREN <= 128
+	default 550
+	depends on OPENTHREAD_PLATFORM_SETTINGS_RAM_INDEX
+	help
+	  Maximum number of multi-instance entries tracked in the RAM index
+	  (child entries and prefixes).
+
 endmenu # "Zephyr optimizations"
 
 config OPENTHREAD_SHELL
