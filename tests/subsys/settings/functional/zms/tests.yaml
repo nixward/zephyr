@@ -17,6 +17,20 @@ tests:
     platform_allow:
       - qemu_x86
       - native_sim
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim
+    tags:
+      - settings
+      - zms
+  settings.functional.zms.cache.small:
+    extra_configs:
+      - CONFIG_SETTINGS_ZMS_LL_CACHE=y
+      - CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE=8
+    platform_allow:
+      - qemu_x86
+      - native_sim
+      - native_sim/native/64
     integration_platforms:
       - native_sim
     tags:
