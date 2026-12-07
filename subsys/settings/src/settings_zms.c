@@ -14,6 +14,7 @@
 
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/hash_function.h>
+#include <zephyr/sys/util.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/logging/log.h>
 LOG_MODULE_DECLARE(settings, CONFIG_SETTINGS_LOG_LEVEL);
@@ -68,6 +69,39 @@ static void settings_zms_dst(struct settings_zms *cf)
 }
 
 #ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+static void settings_zms_ll_cache_unlink(struct settings_zms *cf, uint32_t del_ll_id,
+					 const struct settings_hash_linked_list *elem)
+{
+	if (cf->ll_has_changed) {
+		return;
+	}
+
+	for (uint32_t i = 0; i < cf->ll_cache_next; i++) {
+		if (cf->ll_cache[i].next_hash != del_ll_id) {
+			continue;
+		}
+
+		if (elem->next_hash == 0) {
+			cf->ll_cache_next = i;
+			return;
+		}
+
+		cf->ll_cache[i].next_hash = elem->next_hash;
+		if (i + 1 < cf->ll_cache_next) {
+			if (i + 2 < cf->ll_cache_next) {
+				cf->ll_cache[i + 2].previous_hash = elem->previous_hash;
+				memmove(&cf->ll_cache[i + 1], &cf->ll_cache[i + 2],
+					(cf->ll_cache_next - (i + 2)) *
+						sizeof(struct settings_hash_linked_list));
+			}
+			cf->ll_cache_next--;
+		}
+		return;
+	}
+}
+#endif
+
 static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_hash)
 {
 	int rc = 0;
@@ -132,6 +166,10 @@ static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_ha
 		cf->last_hash_id = settings_element.previous_hash;
 	}
 
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+	settings_zms_ll_cache_unlink(cf, ZMS_LL_NODE_FROM_NAME_ID(name_hash), &settings_element);
+#endif
+
 	return 0;
 }
 #endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
@@ -149,10 +187,14 @@ static int settings_zms_delete(struct settings_zms *cf, uint32_t name_hash)
 	}
 
 #ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
-#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-	cf->ll_has_changed = true;
-#endif
 	rc = settings_zms_unlink_ll_node(cf, name_hash);
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+	if ((rc < 0) ||
+	    ((cf->hash_collision_num > 0) &&
+	     (ZMS_COLLISION_NUM(name_hash) == cf->hash_collision_num))) {
+		cf->ll_has_changed = true;
+	}
+#endif
 #endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
 
 	return rc;
@@ -282,14 +324,35 @@ static int settings_zms_get_next_ll(struct settings_zms *cf, uint32_t *ll_hash_i
 	int ret = 0;
 
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-	if (*ll_cache_index < cf->ll_cache_next) {
+	if (cf->ll_has_changed) {
+		*ll_cache_index = UINT32_MAX;
+	}
+
+	/* Resync cache cursor if an earlier entry was unlinked during an active load. */
+	if (*ll_cache_index != UINT32_MAX && *ll_cache_index > 0 &&
+	    (*ll_cache_index > cf->ll_cache_next ||
+	     cf->ll_cache[*ll_cache_index - 1].next_hash != *ll_hash_id)) {
+		uint32_t idx = MIN(*ll_cache_index, cf->ll_cache_next);
+
+		*ll_cache_index = UINT32_MAX;
+		while (idx > 0) {
+			idx--;
+			if (cf->ll_cache[idx].next_hash == *ll_hash_id) {
+				*ll_cache_index = idx + 1;
+				break;
+			}
+		}
+	}
+
+	if (!cf->ll_has_changed && (*ll_cache_index < cf->ll_cache_next)) {
 		settings_element = cf->ll_cache[*ll_cache_index];
 		*ll_cache_index = *ll_cache_index + 1;
-	} else if (*ll_hash_id == cf->second_to_last_hash_id) {
+	} else if (!cf->ll_has_changed && (*ll_hash_id == cf->second_to_last_hash_id)) {
 		/* The last ll node is not stored in the cache as it is already
 		 * in the cf->last_hash_id.
 		 */
 		settings_element.next_hash = cf->last_hash_id;
+		*ll_cache_index = UINT32_MAX;
 	} else {
 #endif
 		ret = zms_read(&cf->cf_zms, *ll_hash_id, &settings_element,
@@ -298,6 +361,18 @@ static int settings_zms_get_next_ll(struct settings_zms *cf, uint32_t *ll_hash_i
 			return ret;
 		}
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+		if (!cf->ll_has_changed &&
+		    (cf->ll_cache_next < CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE) &&
+		    (settings_element.next_hash != 0) &&
+		    ((cf->ll_cache_next == 0 && *ll_hash_id == ZMS_LL_HEAD_HASH_ID) ||
+		     (cf->ll_cache_next > 0 &&
+		      cf->ll_cache[cf->ll_cache_next - 1].next_hash == *ll_hash_id))) {
+			cf->ll_cache[cf->ll_cache_next] = settings_element;
+			cf->ll_cache_next = cf->ll_cache_next + 1;
+			*ll_cache_index = cf->ll_cache_next;
+		} else {
+			*ll_cache_index = UINT32_MAX;
+		}
 	}
 #endif
 	/* update next ll_hash_id */
@@ -537,14 +612,18 @@ no_hash_collision:
 		if (rc < 0) {
 			return rc;
 		}
-		cf->second_to_last_hash_id = cf->last_hash_id;
-		cf->last_hash_id = ZMS_LL_NODE_FROM_NAME_ID(name_hash);
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-		if (cf->ll_cache_next < CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE) {
+		if (!cf->ll_has_changed &&
+		    (cf->ll_cache_next < CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE) &&
+		    ((cf->ll_cache_next == 0 && cf->last_hash_id == ZMS_LL_HEAD_HASH_ID) ||
+		     (cf->ll_cache_next > 0 &&
+		      cf->ll_cache[cf->ll_cache_next - 1].next_hash == cf->last_hash_id))) {
 			cf->ll_cache[cf->ll_cache_next] = settings_element;
 			cf->ll_cache_next = cf->ll_cache_next + 1;
 		}
 #endif
+		cf->second_to_last_hash_id = cf->last_hash_id;
+		cf->last_hash_id = ZMS_LL_NODE_FROM_NAME_ID(name_hash);
 #ifdef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
 no_ll_update:
 #endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
