@@ -682,10 +682,21 @@ static int settings_zms_get_last_hash_ids(struct settings_zms *cf)
 		rc = zms_read(&cf->cf_zms, ll_last_hash_id, &settings_element,
 			      sizeof(settings_element));
 		if (rc == -ENOENT) {
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+			/* The last node read becomes the tail, which is never cached */
+			if ((cf->ll_cache_next > 0U) &&
+			    (cf->ll_cache[cf->ll_cache_next - 1U].next_hash == ll_last_hash_id)) {
+				cf->ll_cache_next--;
+			}
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 			/* header doesn't exist or linked list broken, reinitialize the header
 			 * if it doesn't exist and recover it if it is broken
 			 */
-			return settings_zms_init_or_recover_ll(cf, ll_last_hash_id);
+			rc = settings_zms_init_or_recover_ll(cf, ll_last_hash_id);
+			if (rc < 0) {
+				return rc;
+			}
+			break;
 		} else if (rc < 0) {
 			return rc;
 		}
