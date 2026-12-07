@@ -29,6 +29,15 @@ struct settings_zms_read_fn_arg {
 	uint32_t id;
 };
 
+/* Position of a settings_zms_load() in progress: the next linked list node to visit */
+struct settings_zms_load_cursor {
+	struct settings_zms_load_cursor *outer;
+	uint32_t ll_hash_id;
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+	bool cache_valid;
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
+};
+
 static int settings_zms_load(struct settings_store *cs, const struct settings_load_arg *arg);
 static ssize_t settings_zms_load_one(struct settings_store *cs, const char *name, char *buf,
 				     size_t buf_len);
@@ -70,12 +79,13 @@ static void settings_zms_dst(struct settings_zms *cf)
 #ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
 static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_hash)
 {
-	int rc = 0;
-	struct settings_hash_linked_list settings_element;
+	const uint32_t ll_node_id = ZMS_LL_NODE_FROM_NAME_ID(name_hash);
 	struct settings_hash_linked_list settings_update_element;
+	struct settings_hash_linked_list settings_element;
+	int rc = 0;
 
 	/* let's update the linked list */
-	rc = zms_read(&cf->cf_zms, ZMS_LL_NODE_FROM_NAME_ID(name_hash), &settings_element,
+	rc = zms_read(&cf->cf_zms, ll_node_id, &settings_element,
 		      sizeof(struct settings_hash_linked_list));
 	if (rc < 0) {
 		return rc;
@@ -103,9 +113,20 @@ static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_ha
 	}
 
 	/* Now delete the current linked list element */
-	rc = zms_delete(&cf->cf_zms, ZMS_LL_NODE_FROM_NAME_ID(name_hash));
+	rc = zms_delete(&cf->cf_zms, ll_node_id);
 	if (rc < 0) {
 		return rc;
+	}
+
+	/* Loads in progress about to visit the deleted node continue with its successor */
+	for (struct settings_zms_load_cursor *cursor = cf->load_cursors; cursor != NULL;
+	     cursor = cursor->outer) {
+		if (cursor->ll_hash_id == ll_node_id) {
+			cursor->ll_hash_id = settings_element.next_hash;
+		}
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+		cursor->cache_valid = false;
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 	}
 
 	/* update the next element */
@@ -275,38 +296,48 @@ static ssize_t settings_zms_load_one(struct settings_store *cs, const char *name
  * storage if cache is full or cache is not enabled.
  * It updates as well the next cache index and the next linked list node ID.
  */
-static int settings_zms_get_next_ll(struct settings_zms *cf, uint32_t *ll_hash_id,
+static int settings_zms_get_next_ll(struct settings_zms *cf,
+				    struct settings_zms_load_cursor *cursor,
 				    uint32_t *ll_cache_index __maybe_unused)
 {
 	struct settings_hash_linked_list settings_element;
 	int ret = 0;
 
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-	if (*ll_cache_index < cf->ll_cache_next) {
+	bool use_cache = !cf->ll_has_changed && cursor->cache_valid;
+
+	/* A delete or cache rebuild during this load leaves ll_cache_index stale;
+	 * follow the flash from then on.
+	 */
+	if (use_cache && (*ll_cache_index < cf->ll_cache_next)) {
 		settings_element = cf->ll_cache[*ll_cache_index];
-		*ll_cache_index = *ll_cache_index + 1;
-	} else if (*ll_hash_id == cf->second_to_last_hash_id) {
+		*ll_cache_index = *ll_cache_index + 1U;
+	} else if (use_cache && (cursor->ll_hash_id == cf->second_to_last_hash_id)) {
 		/* The last ll node is not stored in the cache as it is already
 		 * in the cf->last_hash_id.
 		 */
 		settings_element.next_hash = cf->last_hash_id;
 	} else {
-#endif
-		ret = zms_read(&cf->cf_zms, *ll_hash_id, &settings_element,
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
+		ret = zms_read(&cf->cf_zms, cursor->ll_hash_id, &settings_element,
 			       sizeof(struct settings_hash_linked_list));
 		if (ret < 0) {
 			return ret;
 		}
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
 	}
-#endif
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 	/* update next ll_hash_id */
-	*ll_hash_id = settings_element.next_hash;
+	cursor->ll_hash_id = settings_element.next_hash;
 
 	return 0;
 }
 
-static int settings_zms_load(struct settings_store *cs, const struct settings_load_arg *arg)
+/* cursor->ll_hash_id holds the next linked list node to visit, so that a handler
+ * deleting that node moves the load to the node's successor.
+ */
+static int settings_zms_load_ll(struct settings_store *cs, const struct settings_load_arg *arg,
+				struct settings_zms_load_cursor *cursor)
 {
 	int ret = 0;
 	struct settings_zms *cf = CONTAINER_OF(cs, struct settings_zms, cf_store);
@@ -314,7 +345,6 @@ static int settings_zms_load(struct settings_store *cs, const struct settings_lo
 	char name[SETTINGS_FULL_NAME_LEN];
 	ssize_t rc1;
 	ssize_t rc2;
-	uint32_t ll_hash_id;
 	uint32_t prev_ll_hash_id;
 	uint32_t ll_cache_index = 0;
 
@@ -336,30 +366,32 @@ static int settings_zms_load(struct settings_store *cs, const struct settings_lo
 			return ret;
 		}
 	}
+	cursor->cache_valid = true;
 #endif
 
 	/* Load all found Settings */
-	ll_hash_id = ZMS_LL_HEAD_HASH_ID;
-	ret = settings_zms_get_next_ll(cf, &ll_hash_id, &ll_cache_index);
+	cursor->ll_hash_id = ZMS_LL_HEAD_HASH_ID;
+	ret = settings_zms_get_next_ll(cf, cursor, &ll_cache_index);
 	if (ret < 0) {
 		return ret;
 	}
 
-	while (ll_hash_id) {
+	while (cursor->ll_hash_id != 0U) {
 		/* In the ZMS backend, each setting item is stored in two ZMS
 		 * entries one for the setting's name and one with the
 		 * setting's value.
 		 */
-		rc1 = zms_read(&cf->cf_zms, ZMS_NAME_ID_FROM_LL_NODE(ll_hash_id), &name,
+		rc1 = zms_read(&cf->cf_zms, ZMS_NAME_ID_FROM_LL_NODE(cursor->ll_hash_id), &name,
 			       sizeof(name) - 1);
 		/* get the length of data and verify that it exists */
-		rc2 = zms_get_data_length(&cf->cf_zms, ZMS_DATA_ID_FROM_LL_NODE(ll_hash_id));
+		rc2 = zms_get_data_length(&cf->cf_zms,
+					  ZMS_DATA_ID_FROM_LL_NODE(cursor->ll_hash_id));
 
 		/* updated the next linked list node in case the called handler will
 		 * delete this settings entry.
 		 */
-		prev_ll_hash_id = ll_hash_id;
-		ret = settings_zms_get_next_ll(cf, &ll_hash_id, &ll_cache_index);
+		prev_ll_hash_id = cursor->ll_hash_id;
+		ret = settings_zms_get_next_ll(cf, cursor, &ll_cache_index);
 		if (ret < 0) {
 			return ret;
 		}
@@ -391,6 +423,26 @@ static int settings_zms_load(struct settings_store *cs, const struct settings_lo
 			return ret;
 		}
 	}
+
+	return ret;
+}
+
+static int settings_zms_load(struct settings_store *cs, const struct settings_load_arg *arg)
+{
+	struct settings_zms *cf __maybe_unused = CONTAINER_OF(cs, struct settings_zms, cf_store);
+	struct settings_zms_load_cursor cursor = {0};
+	int ret;
+
+#ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
+	cursor.outer = cf->load_cursors;
+	cf->load_cursors = &cursor;
+#endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
+
+	ret = settings_zms_load_ll(cs, arg, &cursor);
+
+#ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
+	cf->load_cursors = cursor.outer;
+#endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
 
 	return ret;
 }
@@ -617,6 +669,13 @@ static int settings_zms_get_last_hash_ids(struct settings_zms *cf)
 
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
 	cf->ll_cache_next = 0;
+#ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
+	/* Any load in progress has a stale ll_cache_index once the cache is rebuilt */
+	for (struct settings_zms_load_cursor *cursor = cf->load_cursors; cursor != NULL;
+	     cursor = cursor->outer) {
+		cursor->cache_valid = false;
+	}
+#endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
 #endif
 	cf->hash_collision_num = 0;
 	do {

@@ -82,6 +82,8 @@ struct settings_hash_linked_list {
 	uint32_t next_hash;
 };
 
+struct settings_zms_load_cursor;
+
 struct settings_zms {
 	struct settings_store cf_store;
 	struct zms_fs cf_zms;
@@ -91,6 +93,10 @@ struct settings_zms {
 	uint32_t ll_cache_next;
 	bool ll_has_changed;
 #endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
+#ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
+	/* Loads in progress, innermost first, so that deleting a node can move them past it */
+	struct settings_zms_load_cursor *load_cursors;
+#endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
 	uint32_t last_hash_id;
 	uint32_t second_to_last_hash_id;
 	uint8_t hash_collision_num;
