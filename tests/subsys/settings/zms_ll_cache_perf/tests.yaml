@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+  tags:
+    - settings
+    - zms
+
+tests:
+  settings.zms.ll_cache_perf.no_ll_cache:
+    extra_configs:
+      - CONFIG_SETTINGS_ZMS_LL_CACHE=n
+      - CONFIG_ZMS_LOOKUP_CACHE=n
+
+  settings.zms.ll_cache_perf.ll_cache:
+    extra_configs:
+      - CONFIG_SETTINGS_ZMS_LL_CACHE=y
+      - CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE=128
+      - CONFIG_ZMS_LOOKUP_CACHE=n
+
+  settings.zms.ll_cache_perf.lookup_and_ll:
+    extra_configs:
+      - CONFIG_SETTINGS_ZMS_LL_CACHE=y
+      - CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE=128
+      - CONFIG_ZMS_LOOKUP_CACHE=y
+      - CONFIG_ZMS_LOOKUP_CACHE_SIZE=512
+      - CONFIG_ZMS_LOOKUP_CACHE_FOR_SETTINGS=y
+
+  settings.zms.ll_cache_perf.partial_cache:
+    extra_configs:
+      - CONFIG_SETTINGS_ZMS_LL_CACHE=y
+      - CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE=32
+      - CONFIG_ZMS_LOOKUP_CACHE=y
+      - CONFIG_ZMS_LOOKUP_CACHE_SIZE=512
+      - CONFIG_ZMS_LOOKUP_CACHE_FOR_SETTINGS=y
