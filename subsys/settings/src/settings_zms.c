@@ -14,6 +14,7 @@
 
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/hash_function.h>
+#include <zephyr/sys/util.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/logging/log.h>
 LOG_MODULE_DECLARE(settings, CONFIG_SETTINGS_LOG_LEVEL);
@@ -33,9 +34,6 @@ struct settings_zms_read_fn_arg {
 struct settings_zms_load_cursor {
 	struct settings_zms_load_cursor *outer;
 	uint32_t ll_hash_id;
-#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-	bool cache_valid;
-#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 };
 
 static int settings_zms_load(struct settings_store *cs, const struct settings_load_arg *arg);
@@ -75,6 +73,100 @@ static void settings_zms_dst(struct settings_zms *cf)
 	cf->cf_store.cs_itf = &settings_zms_itf;
 	settings_dst_register(&cf->cf_store);
 }
+
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+/* Linked list cache layout: cf->ll_cache[k] holds the linked list node that is k
+ * nodes after the head, so cf->ll_cache[0] holds the head node. The cache always
+ * holds an unbroken run of nodes starting at the head, and never holds the tail
+ * (the node with next_hash == 0).
+ *
+ * A load keeps its position in the cache in ll_cache_index: when it is not
+ * LL_CACHE_IDX_INVALID, cf->ll_cache[ll_cache_index] holds the node the load
+ * visits next, and that node's ID is cf->ll_cache[ll_cache_index - 1].next_hash.
+ */
+#define LL_CACHE_IDX_INVALID UINT32_MAX
+
+/* Returns true if node ll_hash_id can be appended to the cache: the cache is valid,
+ * has room, and its run of nodes ends with the node that links to ll_hash_id.
+ */
+static bool settings_zms_ll_cache_can_append(const struct settings_zms *cf, uint32_t ll_hash_id)
+{
+	if (cf->ll_has_changed || (cf->ll_cache_next >= CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE)) {
+		return false;
+	}
+
+	if (cf->ll_cache_next == 0U) {
+		return ll_hash_id == ZMS_LL_HEAD_HASH_ID;
+	}
+
+	return cf->ll_cache[cf->ll_cache_next - 1U].next_hash == ll_hash_id;
+}
+
+/* Returns the cache position of node ll_hash_id for a load that was at position
+ * idx. Deleting a node that the load has already visited shifts the rest of the
+ * cache one entry towards the head, so search backwards from idx.
+ */
+static uint32_t settings_zms_ll_cache_resync(const struct settings_zms *cf, uint32_t ll_hash_id,
+					     uint32_t idx)
+{
+	if ((idx == LL_CACHE_IDX_INVALID) || (idx == 0U)) {
+		return idx;
+	}
+
+	for (uint32_t i = MIN(idx, cf->ll_cache_next); i > 0U; i--) {
+		if (cf->ll_cache[i - 1U].next_hash == ll_hash_id) {
+			return i;
+		}
+	}
+
+	return LL_CACHE_IDX_INVALID;
+}
+
+#ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
+/* Removes node del_ll_id, whose content was elem, from the cache */
+static void settings_zms_ll_cache_unlink(struct settings_zms *cf, uint32_t del_ll_id,
+					 const struct settings_hash_linked_list *elem)
+{
+	uint32_t i;
+
+	if (cf->ll_has_changed) {
+		return;
+	}
+
+	/* Find the node that links to the deleted one */
+	for (i = 0U; i < cf->ll_cache_next; i++) {
+		if (cf->ll_cache[i].next_hash == del_ll_id) {
+			break;
+		}
+	}
+
+	if (i == cf->ll_cache_next) {
+		/* The deleted node is beyond the cached run */
+		return;
+	}
+
+	if (elem->next_hash == 0U) {
+		/* The previous node becomes the tail, which is never cached */
+		cf->ll_cache_next = i;
+		return;
+	}
+
+	cf->ll_cache[i].next_hash = elem->next_hash;
+	if ((i + 1U) == cf->ll_cache_next) {
+		/* The deleted node was the first one beyond the cached run */
+		return;
+	}
+
+	cf->ll_cache_next--;
+	(void)memmove(&cf->ll_cache[i + 1U], &cf->ll_cache[i + 2U],
+		      (cf->ll_cache_next - (i + 1U)) * sizeof(cf->ll_cache[0]));
+	if ((i + 1U) < cf->ll_cache_next) {
+		/* Loads only use next_hash, keep previous_hash in step with the flash */
+		cf->ll_cache[i + 1U].previous_hash = elem->previous_hash;
+	}
+}
+#endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 
 #ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
 static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_hash)
@@ -124,9 +216,6 @@ static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_ha
 		if (cursor->ll_hash_id == ll_node_id) {
 			cursor->ll_hash_id = settings_element.next_hash;
 		}
-#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-		cursor->cache_valid = false;
-#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 	}
 
 	/* update the next element */
@@ -153,6 +242,10 @@ static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_ha
 		cf->last_hash_id = settings_element.previous_hash;
 	}
 
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+	settings_zms_ll_cache_unlink(cf, ll_node_id, &settings_element);
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
+
 	return 0;
 }
 #endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
@@ -170,10 +263,19 @@ static int settings_zms_delete(struct settings_zms *cf, uint32_t name_hash)
 	}
 
 #ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
-#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-	cf->ll_has_changed = true;
-#endif
 	rc = settings_zms_unlink_ll_node(cf, name_hash);
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+	/* A failed unlink can leave the flash and the cache out of step: rebuild the
+	 * cache on the next load.
+	 * Deleting an entry with the highest collision number may lower
+	 * cf->hash_collision_num, which only the rebuild recomputes. A value that is
+	 * too high is harmless, it only costs extra reads when looking up names.
+	 */
+	if ((rc < 0) || ((cf->hash_collision_num > 0U) &&
+			 (ZMS_COLLISION_NUM(name_hash) == cf->hash_collision_num))) {
+		cf->ll_has_changed = true;
+	}
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 #endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
 
 	return rc;
@@ -304,19 +406,27 @@ static int settings_zms_get_next_ll(struct settings_zms *cf,
 	int ret = 0;
 
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-	bool use_cache = !cf->ll_has_changed && cursor->cache_valid;
+	bool refill = false;
 
-	/* A delete or cache rebuild during this load leaves ll_cache_index stale;
-	 * follow the flash from then on.
-	 */
-	if (use_cache && (*ll_cache_index < cf->ll_cache_next)) {
+	if (cf->ll_has_changed) {
+		/* A delete during this load left the cache stale, follow the flash from now on */
+		*ll_cache_index = LL_CACHE_IDX_INVALID;
+	} else {
+		*ll_cache_index = settings_zms_ll_cache_resync(cf, cursor->ll_hash_id,
+							       *ll_cache_index);
+		refill = settings_zms_ll_cache_can_append(cf, cursor->ll_hash_id);
+	}
+
+	if (*ll_cache_index < cf->ll_cache_next) {
 		settings_element = cf->ll_cache[*ll_cache_index];
 		*ll_cache_index = *ll_cache_index + 1U;
-	} else if (use_cache && (cursor->ll_hash_id == cf->second_to_last_hash_id)) {
+	} else if (!cf->ll_has_changed && !refill &&
+		   (cursor->ll_hash_id == cf->second_to_last_hash_id)) {
 		/* The last ll node is not stored in the cache as it is already
 		 * in the cf->last_hash_id.
 		 */
 		settings_element.next_hash = cf->last_hash_id;
+		*ll_cache_index = LL_CACHE_IDX_INVALID;
 	} else {
 #endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 		ret = zms_read(&cf->cf_zms, cursor->ll_hash_id, &settings_element,
@@ -325,6 +435,14 @@ static int settings_zms_get_next_ll(struct settings_zms *cf,
 			return ret;
 		}
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+		/* Extend the cache when it has room, for instance after deletes */
+		if (refill && (settings_element.next_hash != 0U)) {
+			cf->ll_cache[cf->ll_cache_next] = settings_element;
+			cf->ll_cache_next = cf->ll_cache_next + 1U;
+			*ll_cache_index = cf->ll_cache_next;
+		} else {
+			*ll_cache_index = LL_CACHE_IDX_INVALID;
+		}
 	}
 #endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 	/* update next ll_hash_id */
@@ -366,7 +484,6 @@ static int settings_zms_load_ll(struct settings_store *cs, const struct settings
 			return ret;
 		}
 	}
-	cursor->cache_valid = true;
 #endif
 
 	/* Load all found Settings */
@@ -589,14 +706,15 @@ no_hash_collision:
 		if (rc < 0) {
 			return rc;
 		}
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+		/* The previous tail now links to the new node and can be cached */
+		if (settings_zms_ll_cache_can_append(cf, cf->last_hash_id)) {
+			cf->ll_cache[cf->ll_cache_next] = settings_element;
+			cf->ll_cache_next = cf->ll_cache_next + 1U;
+		}
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 		cf->second_to_last_hash_id = cf->last_hash_id;
 		cf->last_hash_id = ZMS_LL_NODE_FROM_NAME_ID(name_hash);
-#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
-		if (cf->ll_cache_next < CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE) {
-			cf->ll_cache[cf->ll_cache_next] = settings_element;
-			cf->ll_cache_next = cf->ll_cache_next + 1;
-		}
-#endif
 #ifdef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
 no_ll_update:
 #endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
@@ -669,13 +787,6 @@ static int settings_zms_get_last_hash_ids(struct settings_zms *cf)
 
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
 	cf->ll_cache_next = 0;
-#ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE
-	/* Any load in progress has a stale ll_cache_index once the cache is rebuilt */
-	for (struct settings_zms_load_cursor *cursor = cf->load_cursors; cursor != NULL;
-	     cursor = cursor->outer) {
-		cursor->cache_valid = false;
-	}
-#endif /* CONFIG_SETTINGS_ZMS_NO_LL_DELETE */
 #endif
 	cf->hash_collision_num = 0;
 	do {
