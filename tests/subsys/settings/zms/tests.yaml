@@ -6,3 +6,13 @@ tests:
     tags:
       - settings
       - zms
+  settings.zms.cache:
+    filter: dt_label_with_parent_compat_enabled("storage_partition", "fixed-partitions") or
+            dt_label_compat_enabled("storage_partition", "zephyr,mapped-partition")
+    extra_configs:
+      - CONFIG_SETTINGS_ZMS_LL_CACHE=y
+      - CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE=8
+    min_ram: 32
+    tags:
+      - settings
+      - zms
