@@ -568,4 +568,271 @@ ZTEST(settings_functional, test_zms_delete_highest_collision)
 	ll_test_check_load(&ctx, ll_test_record_coll, (const bool[]){false, false}, 2U);
 }
 
+struct ll_test_nested_ctx {
+	struct ll_test_ctx outer;
+	struct ll_test_ctx inner;
+	uint32_t inner_runs;
+};
+
+static void ll_test_reset_inner(struct ll_test_ctx *inner, const char *subtree)
+{
+	inner->subtree = subtree;
+	(void)memset(inner->seen, 0, sizeof(inner->seen));
+	inner->count = 0U;
+}
+
+/* Delete k00 during the outer load and run a nested load before resuming */
+static int ll_test_nested_after_delete_cb(const char *key, size_t len, settings_read_cb read_cb,
+					  void *cb_arg, void *param)
+{
+	struct ll_test_nested_ctx *nc = CONTAINER_OF(param, struct ll_test_nested_ctx, outer);
+	uint32_t idx = ll_test_parse(key);
+	int rc;
+
+	rc = ll_test_record(key, len, read_cb, cb_arg, &nc->outer);
+	if ((rc == 0) && (idx == 0U)) {
+		ll_test_delete(nc->outer.subtree, 0U);
+		ll_test_reset_inner(&nc->inner, nc->outer.subtree);
+		rc = settings_load_subtree_direct(nc->inner.subtree, ll_test_record, &nc->inner);
+		zassert_equal(rc, 0, "Nested settings_load_subtree_direct failed (%d)", rc);
+		nc->inner_runs++;
+	}
+
+	return rc;
+}
+
+ZTEST(settings_functional, test_zms_nested_load_after_delete)
+{
+	const uint32_t num = 6U;
+	struct ll_test_nested_ctx nc = {
+		.outer = {.subtree = "ll_nested"},
+	};
+	bool expected[LL_TEST_MAX_ITEMS] = {false};
+	uint32_t idx;
+
+	ll_test_wipe();
+	ll_test_save(nc.outer.subtree, 0U, num);
+	for (idx = 0U; idx < num; idx++) {
+		expected[idx] = true;
+	}
+	ll_test_check_load(&nc.outer, ll_test_record, expected, num);
+
+	ll_test_check_load(&nc.outer, ll_test_nested_after_delete_cb, expected, num);
+	zassert_equal(nc.inner_runs, 1U, "Expected 1 nested load, got %u", nc.inner_runs);
+	zassert_equal(nc.inner.seen[0], 0U, "Deleted entry 0 seen in nested load");
+	for (idx = 1U; idx < num; idx++) {
+		zassert_equal(nc.inner.seen[idx], 1U, "Entry %u seen %u times in nested load",
+			      idx, nc.inner.seen[idx]);
+	}
+
+	expected[0] = false;
+	ll_test_check_load(&nc.outer, ll_test_record, expected, num);
+	ll_test_check_cache(ll_test_cached(num - 1U));
+
+	ll_test_wipe();
+}
+
+static int ll_test_nested_upcoming_inner_cb(const char *key, size_t len, settings_read_cb read_cb,
+					    void *cb_arg, void *param)
+{
+	struct ll_test_ctx *ctx = param;
+	uint32_t idx = ll_test_parse(key);
+	int rc;
+
+	rc = ll_test_record(key, len, read_cb, cb_arg, ctx);
+	if ((rc == 0) && (idx == 2U)) {
+		ll_test_delete(ctx->subtree, 3U);
+	}
+
+	return rc;
+}
+
+static int ll_test_nested_upcoming_outer_cb(const char *key, size_t len, settings_read_cb read_cb,
+					    void *cb_arg, void *param)
+{
+	struct ll_test_nested_ctx *nc = CONTAINER_OF(param, struct ll_test_nested_ctx, outer);
+	uint32_t idx = ll_test_parse(key);
+	int rc;
+
+	rc = ll_test_record(key, len, read_cb, cb_arg, &nc->outer);
+	if ((rc == 0) && (idx == 0U)) {
+		ll_test_delete(nc->outer.subtree, 1U);
+		ll_test_delete(nc->outer.subtree, 5U);
+		ll_test_reset_inner(&nc->inner, nc->outer.subtree);
+		rc = settings_load_subtree_direct(nc->inner.subtree,
+						  ll_test_nested_upcoming_inner_cb, &nc->inner);
+		zassert_equal(rc, 0, "Nested settings_load_subtree_direct failed (%d)", rc);
+		nc->inner_runs++;
+	}
+
+	return rc;
+}
+
+static int ll_test_delete_tail_cb(const char *key, size_t len, settings_read_cb read_cb,
+				    void *cb_arg, void *param)
+{
+	struct ll_test_ctx *ctx = param;
+	uint32_t idx = ll_test_parse(key);
+	int rc;
+
+	rc = ll_test_record(key, len, read_cb, cb_arg, ctx);
+	if ((rc == 0) && (idx == 0U)) {
+		ll_test_delete(ctx->subtree, 1U);
+	}
+
+	return rc;
+}
+
+ZTEST(settings_functional, test_zms_nested_load_delete_upcoming_and_tail)
+{
+	const uint32_t num = 6U;
+	struct ll_test_nested_ctx nc = {
+		.outer = {.subtree = "ll_nest2"},
+	};
+	bool expected[LL_TEST_MAX_ITEMS] = {false};
+	uint32_t idx;
+
+	ll_test_wipe();
+	ll_test_save(nc.outer.subtree, 0U, num);
+	for (idx = 0U; idx < num; idx++) {
+		expected[idx] = true;
+	}
+	ll_test_check_load(&nc.outer, ll_test_record, expected, num);
+
+	for (idx = 0U; idx < num; idx++) {
+		expected[idx] = (idx == 0U) || (idx == 2U) || (idx == 4U);
+	}
+	ll_test_check_load(&nc.outer, ll_test_nested_upcoming_outer_cb, expected, num);
+	zassert_equal(nc.inner_runs, 1U, "Expected 1 nested load, got %u", nc.inner_runs);
+	for (idx = 0U; idx < num; idx++) {
+		zassert_equal(nc.inner.seen[idx], expected[idx] ? 1U : 0U,
+			      "Entry %u seen %u times in nested load", idx, nc.inner.seen[idx]);
+	}
+
+	/* Delete the tail entry from the second-to-last entry */
+	ll_test_wipe();
+	ll_test_save(nc.outer.subtree, 0U, 2U);
+	ll_test_check_load(&nc.outer, ll_test_delete_tail_cb, (const bool[]){true, false}, 2U);
+	ll_test_check_load(&nc.outer, ll_test_record, (const bool[]){true, false}, 2U);
+
+	ll_test_wipe();
+}
+
+struct ll_test_coll_nested_ctx {
+	struct ll_test_ctx outer;
+	struct ll_test_ctx inner;
+	uint8_t outer_coll[ARRAY_SIZE(ll_test_coll_names)];
+	uint8_t inner_coll[ARRAY_SIZE(ll_test_coll_names)];
+	uint32_t inner_runs;
+};
+
+static int ll_test_coll_match_and_record(const char *key, size_t len, settings_read_cb read_cb,
+					 void *cb_arg, struct ll_test_ctx *ctx, uint8_t *coll_seen,
+					 uint32_t *coll_idx)
+{
+	uint32_t val = 0U;
+	ssize_t rrc;
+
+	for (uint32_t i = 0U; i < ARRAY_SIZE(ll_test_coll_names); i++) {
+		if (strcmp(key, &ll_test_coll_names[i][strlen("ll_coll/")]) == 0) {
+			zassert_equal(len, sizeof(val), "Unexpected length %zu for %s", len, key);
+			rrc = read_cb(cb_arg, &val, sizeof(val));
+			zassert_equal(rrc, (ssize_t)sizeof(val), "Failed to read %s (%zd)", key,
+				      rrc);
+			coll_seen[i]++;
+			ctx->count++;
+			*coll_idx = i;
+			return 0;
+		}
+	}
+
+	*coll_idx = ARRAY_SIZE(ll_test_coll_names);
+	return ll_test_record(key, len, read_cb, cb_arg, ctx);
+}
+
+static int ll_test_coll_nested_inner_cb(const char *key, size_t len, settings_read_cb read_cb,
+					void *cb_arg, void *param)
+{
+	struct ll_test_coll_nested_ctx *cnc = param;
+	uint32_t coll_idx;
+
+	return ll_test_coll_match_and_record(key, len, read_cb, cb_arg, &cnc->inner,
+					     cnc->inner_coll, &coll_idx);
+}
+
+static int ll_test_coll_nested_outer_cb(const char *key, size_t len, settings_read_cb read_cb,
+					void *cb_arg, void *param)
+{
+	struct ll_test_coll_nested_ctx *cnc = param;
+	uint32_t coll_idx;
+	int rc;
+
+	rc = ll_test_coll_match_and_record(key, len, read_cb, cb_arg, &cnc->outer,
+					   cnc->outer_coll, &coll_idx);
+	if ((rc == 0) && (coll_idx == 1U)) {
+		rc = settings_delete(ll_test_coll_names[1]);
+		zassert_equal(rc, 0, "settings_delete failed (%d)", rc);
+		ll_test_reset_inner(&cnc->inner, cnc->outer.subtree);
+		(void)memset(cnc->inner_coll, 0, sizeof(cnc->inner_coll));
+		rc = settings_load_subtree_direct(cnc->inner.subtree, ll_test_coll_nested_inner_cb,
+						  cnc);
+		zassert_equal(rc, 0, "Nested settings_load_subtree_direct failed (%d)", rc);
+		cnc->inner_runs++;
+	}
+
+	return rc;
+}
+
+ZTEST(settings_functional, test_zms_nested_load_after_highest_collision_delete)
+{
+	const uint32_t extra = 4U;
+	struct ll_test_coll_nested_ctx cnc = {
+		.outer = {.subtree = "ll_coll"},
+	};
+	uint32_t val = 0U;
+	uint32_t idx;
+	int rc;
+
+	settings_subsys_init();
+	if ((ll_test_name_id(ll_test_coll_names[0]) & ZMS_HASH_MASK) !=
+	    (ll_test_name_id(ll_test_coll_names[1]) & ZMS_HASH_MASK)) {
+		ztest_test_skip();
+	}
+
+	ll_test_wipe();
+	for (uint32_t i = 0U; i < ARRAY_SIZE(ll_test_coll_names); i++) {
+		rc = settings_save_one(ll_test_coll_names[i], &val, sizeof(val));
+		zassert_equal(rc, 0, "settings_save_one failed (%d)", rc);
+	}
+	ll_test_save(cnc.outer.subtree, 0U, extra);
+
+	/* Prime the linked list cache before deleting the highest-collision entry */
+	rc = settings_load_subtree_direct(cnc.outer.subtree, ll_test_coll_nested_inner_cb, &cnc);
+	zassert_equal(rc, 0, "settings_load_subtree_direct failed (%d)", rc);
+	zassert_equal(cnc.inner_coll[0], 1U, "First collision entry not primed");
+	zassert_equal(cnc.inner_coll[1], 1U, "Second collision entry not primed");
+	for (idx = 0U; idx < extra; idx++) {
+		zassert_equal(cnc.inner.seen[idx], 1U, "Entry %u not primed", idx);
+	}
+
+	rc = settings_load_subtree_direct(cnc.outer.subtree, ll_test_coll_nested_outer_cb, &cnc);
+	zassert_equal(rc, 0, "settings_load_subtree_direct failed (%d)", rc);
+	zassert_equal(cnc.inner_runs, 1U, "Expected 1 nested load, got %u", cnc.inner_runs);
+	zassert_equal(cnc.outer_coll[0], 1U, "First collision entry seen %u times in outer load",
+		      cnc.outer_coll[0]);
+	zassert_equal(cnc.outer_coll[1], 1U, "Second collision entry seen %u times in outer load",
+		      cnc.outer_coll[1]);
+	zassert_equal(cnc.inner_coll[0], 1U, "First collision entry seen %u times in nested load",
+		      cnc.inner_coll[0]);
+	zassert_equal(cnc.inner_coll[1], 0U, "Deleted collision entry seen in nested load");
+	for (idx = 0U; idx < extra; idx++) {
+		zassert_equal(cnc.outer.seen[idx], 1U, "Entry %u seen %u times in outer load",
+			      idx, cnc.outer.seen[idx]);
+		zassert_equal(cnc.inner.seen[idx], 1U, "Entry %u seen %u times in nested load",
+			      idx, cnc.inner.seen[idx]);
+	}
+
+	ll_test_wipe();
+}
+
 ZTEST_SUITE(settings_functional, NULL, NULL, NULL, NULL, NULL);
