@@ -7,6 +7,7 @@
 #define _POSIX_C_SOURCE 200809L /* for strnlen() */
 
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 
 #include <settings/settings_zms.h>
@@ -84,7 +85,7 @@ static void settings_zms_dst(struct settings_zms *cf)
  * LL_CACHE_IDX_INVALID, cf->ll_cache[ll_cache_index] holds the node the load
  * visits next, and that node's ID is cf->ll_cache[ll_cache_index - 1].next_hash.
  */
-#define LL_CACHE_IDX_INVALID UINT32_MAX
+#define LL_CACHE_IDX_INVALID SIZE_MAX
 
 /* Returns true if node ll_hash_id can be appended to the cache: the cache is valid,
  * has room, and its run of nodes ends with the node that links to ll_hash_id.
@@ -106,14 +107,14 @@ static bool settings_zms_ll_cache_can_append(const struct settings_zms *cf, uint
  * idx. Deleting a node that the load has already visited shifts the rest of the
  * cache one entry towards the head, so search backwards from idx.
  */
-static uint32_t settings_zms_ll_cache_resync(const struct settings_zms *cf, uint32_t ll_hash_id,
-					     uint32_t idx)
+static size_t settings_zms_ll_cache_resync(const struct settings_zms *cf, uint32_t ll_hash_id,
+					   size_t idx)
 {
 	if ((idx == LL_CACHE_IDX_INVALID) || (idx == 0U)) {
 		return idx;
 	}
 
-	for (uint32_t i = MIN(idx, cf->ll_cache_next); i > 0U; i--) {
+	for (size_t i = MIN(idx, cf->ll_cache_next); i > 0U; i--) {
 		if (cf->ll_cache[i - 1U].next_hash == ll_hash_id) {
 			return i;
 		}
@@ -127,7 +128,7 @@ static uint32_t settings_zms_ll_cache_resync(const struct settings_zms *cf, uint
 static void settings_zms_ll_cache_unlink(struct settings_zms *cf, uint32_t del_ll_id,
 					 const struct settings_hash_linked_list *elem)
 {
-	uint32_t i;
+	size_t i;
 
 	if (cf->ll_has_changed) {
 		return;
@@ -400,7 +401,7 @@ static ssize_t settings_zms_load_one(struct settings_store *cs, const char *name
  */
 static int settings_zms_get_next_ll(struct settings_zms *cf,
 				    struct settings_zms_load_cursor *cursor,
-				    uint32_t *ll_cache_index __maybe_unused)
+				    size_t *ll_cache_index __maybe_unused)
 {
 	struct settings_hash_linked_list settings_element;
 	int ret = 0;
@@ -464,7 +465,7 @@ static int settings_zms_load_ll(struct settings_store *cs, const struct settings
 	ssize_t rc1;
 	ssize_t rc2;
 	uint32_t prev_ll_hash_id;
-	uint32_t ll_cache_index = 0;
+	size_t ll_cache_index = 0U;
 
 #ifdef CONFIG_SETTINGS_ZMS_LOAD_SUBTREE_PATH
 	/* If arg->subtree is not null we must first load settings in that subtree */

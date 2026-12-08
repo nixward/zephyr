@@ -93,7 +93,7 @@ static uint16_t settings_nvs_cache_match(struct settings_nvs *cf, const char *na
 	uint16_t name_hash = crc16_ccitt(0xffff, name, strlen(name));
 	int rc;
 
-	for (int i = 0; i < CONFIG_SETTINGS_NVS_NAME_CACHE_SIZE; i++) {
+	for (size_t i = 0U; i < ARRAY_SIZE(cf->cache); i++) {
 		if (cf->cache[i].name_hash != name_hash) {
 			continue;
 		}

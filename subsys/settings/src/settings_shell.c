@@ -76,7 +76,7 @@ static int settings_read_callback(const char *key,
 				  void            *param)
 {
 	uint8_t buffer[SETTINGS_MAX_VAL_LEN];
-	ssize_t i;
+	size_t i;
 	ssize_t num_read_bytes = MIN(len, SETTINGS_MAX_VAL_LEN);
 	struct settings_read_callback_params *params = param;
 
@@ -103,7 +103,7 @@ static int settings_read_callback(const char *key,
 		shell_hexdump(params->shell_ptr, buffer, num_read_bytes);
 		break;
 	case SETTINGS_VALUE_STRING:
-		for (i = 0; i < num_read_bytes; i++) {
+		for (i = 0U; i < (size_t)num_read_bytes; i++) {
 			if (!isprint(buffer[i])) {
 				shell_error(params->shell_ptr, "Value is not a string");
 				return 0;

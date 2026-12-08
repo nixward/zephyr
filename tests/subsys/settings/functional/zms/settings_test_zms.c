@@ -134,7 +134,7 @@ static void ll_test_check_cache(uint32_t num)
 	struct settings_zms *cf = ll_test_cf();
 
 	zassert_false(cf->ll_has_changed, "Linked list cache marked stale");
-	zassert_equal(cf->ll_cache_next, num, "Expected %u cached nodes, got %u", num,
+	zassert_equal(cf->ll_cache_next, num, "Expected %u cached nodes, got %zu", num,
 		      cf->ll_cache_next);
 #else
 	ARG_UNUSED(num);

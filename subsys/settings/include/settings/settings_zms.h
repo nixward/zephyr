@@ -85,7 +85,7 @@ struct settings_zms {
 	const struct device *flash_dev;
 #if CONFIG_SETTINGS_ZMS_LL_CACHE
 	struct settings_hash_linked_list ll_cache[CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE];
-	uint32_t ll_cache_next;
+	size_t ll_cache_next;
 	bool ll_has_changed;
 #endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
 #ifndef CONFIG_SETTINGS_ZMS_NO_LL_DELETE

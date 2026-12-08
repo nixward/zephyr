@@ -22,7 +22,7 @@ K_MUTEX_DEFINE(worker_mutex);
 static struct k_work_delayable worker;
 
 static struct setting_entry entries[CONFIG_SETTINGS_TFM_PSA_NUM_ENTRIES];
-static int entries_count;
+static size_t entries_count;
 
 static int settings_psa_load(struct settings_store *cs, const struct settings_load_arg *arg);
 static int settings_psa_save(struct settings_store *cs, const char *name, const char *value,
@@ -97,7 +97,7 @@ static void store_chunk_fn(struct k_work *work)
 		k_work_schedule(&chunk_worker_data.dwork,
 				K_MSEC(CONFIG_SETTINGS_TFM_PSA_CHUNK_DELAY_MS));
 	} else {
-		LOG_DBG("PSA entries stored successfully - bytes_saved: %zu num_entries: %d "
+		LOG_DBG("PSA entries stored successfully - bytes_saved: %zu num_entries: %zu "
 			"max_uid: %lld",
 			sizeof(entries), entries_count, data->uid);
 	}
@@ -137,7 +137,7 @@ static int store_entries_sync(void)
 		uid++;
 	}
 
-	LOG_DBG("PSA entries stored successfully - bytes_saved: %zu num_entries: %d max_uid: %lld",
+	LOG_DBG("PSA entries stored successfully - bytes_saved: %zu num_entries: %zu max_uid: %lld",
 		sizeof(entries), entries_count, uid);
 
 	return 0;
@@ -151,7 +151,7 @@ static int load_entries(void)
 	size_t read_size = SETTINGS_PSA_MAX_ASSET_SIZE;
 	size_t remaining = sizeof(entries);
 	uint8_t *data_ptr = (uint8_t *)&entries;
-	int i;
+	size_t i;
 
 	/*
 	 * Each storage UID is treated like a sector. Data is written to each KV pair until
@@ -173,13 +173,13 @@ static int load_entries(void)
 		uid++;
 	}
 
-	for (i = 0; i < CONFIG_SETTINGS_TFM_PSA_NUM_ENTRIES; i++) {
+	for (i = 0U; i < ARRAY_SIZE(entries); i++) {
 		if (strnlen(entries[i].name, SETTINGS_MAX_NAME_LEN) != 0) {
 			entries_count++;
 		}
 	}
 
-	LOG_DBG("PSA storage entries restored successfully - bytes_loaded: %d, num_entries: %d",
+	LOG_DBG("PSA storage entries restored successfully - bytes_loaded: %zu, num_entries: %zu",
 		sizeof(entries), entries_count);
 
 	return 0;
@@ -188,12 +188,12 @@ static int load_entries(void)
 /* void *back_end is the index of the entry in metadata entries struct */
 static ssize_t settings_psa_read_fn(void *back_end, void *data, size_t len)
 {
-	int index = *(int *)back_end;
+	size_t index = *(size_t *)back_end;
 
-	LOG_DBG("reading index: %d", index);
+	LOG_DBG("reading index: %zu", index);
 
-	if (index < 0 || index >= CONFIG_SETTINGS_TFM_PSA_NUM_ENTRIES) {
-		LOG_ERR("Invalid index %d in metadata", index);
+	if (index >= ARRAY_SIZE(entries)) {
+		LOG_ERR("Invalid index %zu in metadata", index);
 		return 0;
 	}
 
@@ -207,10 +207,10 @@ static ssize_t settings_psa_read_fn(void *back_end, void *data, size_t len)
 
 static int settings_psa_load(struct settings_store *cs, const struct settings_load_arg *arg)
 {
-	int i;
+	size_t i;
 	int ret;
 
-	for (i = 0; i < entries_count; i++) {
+	for (i = 0U; i < entries_count; i++) {
 		if (strnlen(entries[i].name, SETTINGS_MAX_NAME_LEN) != 0) {
 			/*
 			 * Pass the key to the settings handler with it's index as an argument,
@@ -231,10 +231,10 @@ static int settings_psa_load(struct settings_store *cs, const struct settings_lo
 static int settings_psa_save(struct settings_store *cs, const char *name, const char *value,
 			     size_t val_len)
 {
-	int index;
+	size_t index;
 	bool delete;
 
-	if (entries_count >= CONFIG_SETTINGS_TFM_PSA_NUM_ENTRIES) {
+	if (entries_count >= ARRAY_SIZE(entries)) {
 		LOG_ERR("%s: Max settings reached: %d", __func__,
 			CONFIG_SETTINGS_TFM_PSA_NUM_ENTRIES);
 		return -ENOMEM;
@@ -255,7 +255,7 @@ static int settings_psa_save(struct settings_store *cs, const char *name, const 
 	 * Search metadata to see if entry already exists. Array is compacted, so first blank entry
 	 * signals end of settings.
 	 */
-	for (index = 0; index < CONFIG_SETTINGS_TFM_PSA_NUM_ENTRIES; index++) {
+	for (index = 0U; index < ARRAY_SIZE(entries); index++) {
 		if (strncmp(entries[index].name, name, SETTINGS_MAX_NAME_LEN) == 0) {
 			break;
 		} else if (entries[index].val_len == 0) {
@@ -272,7 +272,7 @@ static int settings_psa_save(struct settings_store *cs, const char *name, const 
 		}
 	}
 
-	LOG_DBG("writing index %d: name %s, val_len %d", index, name, val_len);
+	LOG_DBG("writing index %zu: name %s, val_len %zu", index, name, val_len);
 
 	if (delete) {
 		/* Clear metadata */
@@ -281,11 +281,11 @@ static int settings_psa_save(struct settings_store *cs, const char *name, const 
 		entries[index].val_len = 0;
 
 		/* If setting not at end of array, shift entries */
-		if (index < entries_count - 1) {
-			memcpy(&entries[index], &entries[index + 1],
-			       (entries_count - index - 1) * sizeof(struct setting_entry));
+		if ((index + 1U) < entries_count) {
+			memcpy(&entries[index], &entries[index + 1U],
+			       (entries_count - index - 1U) * sizeof(struct setting_entry));
 			/* Remove duplicate entry at end of array */
-			memset(&entries[entries_count - 1], 0, sizeof(struct setting_entry));
+			memset(&entries[entries_count - 1U], 0, sizeof(struct setting_entry));
 		}
 
 		entries_count--;
