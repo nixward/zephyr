@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <string.h>
+
 #include <config_tfm.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/kernel.h>
@@ -282,8 +284,8 @@ static int settings_psa_save(struct settings_store *cs, const char *name, const 
 
 		/* If setting not at end of array, shift entries */
 		if (index < entries_count - 1) {
-			memcpy(&entries[index], &entries[index + 1],
-			       (entries_count - index - 1) * sizeof(struct setting_entry));
+			memmove(&entries[index], &entries[index + 1],
+				(entries_count - index - 1) * sizeof(struct setting_entry));
 			/* Remove duplicate entry at end of array */
 			memset(&entries[entries_count - 1], 0, sizeof(struct setting_entry));
 		}
