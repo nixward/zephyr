@@ -1326,3 +1326,84 @@ ZTEST(settings_functional, test_single_save)
 	settings_deregister(&first_settings);
 #endif
 }
+
+struct delete_middle_data {
+	const char *name;
+	const char *value;
+	uint32_t load_count;
+};
+
+static int delete_middle_loader(const char *key, size_t len, settings_read_cb read_cb,
+				void *cb_arg, void *param)
+{
+	struct delete_middle_data *expected = param;
+	const char *next;
+	char buf[16];
+	ssize_t rc;
+
+	zassert_not_null(key);
+
+	/* A zero-length value is a deletion record, not a stored setting */
+	if (len == 0U) {
+		return 0;
+	}
+
+	for (; expected->name != NULL; expected++) {
+		if (settings_name_steq(key, expected->name, &next) && (next == NULL)) {
+			break;
+		}
+	}
+	zassert_not_null(expected->name, "Unexpected key: %s", key);
+
+	zassert_equal(strlen(expected->value) + 1U, len, "Wrong length %zu for %s", len, key);
+	rc = read_cb(cb_arg, buf, sizeof(buf));
+	zassert_equal((ssize_t)len, rc);
+	zassert_mem_equal(expected->value, buf, len, "Wrong value for %s", key);
+
+	expected->load_count++;
+
+	return 0;
+}
+
+/*
+ * Delete the first of several settings so that more than one entry follows it, then check that
+ * the remaining settings are intact. Backends that keep settings in a compacted array (TF-M PSA)
+ * shift every following entry down on deletion, with overlapping source and destination.
+ */
+ZTEST(settings_functional, test_delete_middle_entry)
+{
+	static struct delete_middle_data data_delete[] = {
+		{ .name = "a", .value = "value a" },
+		{ .name = "b", .value = "bb" },
+		{ .name = "c", .value = "value ccc" },
+		{ .name = "d", .value = "d" },
+		{ .name = NULL }
+	};
+	struct delete_middle_data *ldata;
+	char buffer[16];
+	int rc;
+
+	settings_subsys_init();
+
+	for (ldata = data_delete; ldata->name != NULL; ldata++) {
+		snprintk(buffer, sizeof(buffer), "del_mid/%s", ldata->name);
+		rc = settings_save_one(buffer, ldata->value, strlen(ldata->value) + 1U);
+		zassert_equal(0, rc, "Can't save %s: %d", buffer, rc);
+	}
+
+	rc = settings_delete("del_mid/a");
+	zassert_equal(0, rc, "Can't delete del_mid/a: %d", rc);
+
+	rc = settings_load_subtree_direct("del_mid", delete_middle_loader, data_delete);
+	zassert_equal(0, rc);
+
+	zassert_equal(0, data_delete[0].load_count, "Deleted setting was loaded");
+	for (ldata = &data_delete[1]; ldata->name != NULL; ldata++) {
+		zassert_equal(1, ldata->load_count, "%s loaded %u times", ldata->name,
+			      ldata->load_count);
+
+		snprintk(buffer, sizeof(buffer), "del_mid/%s", ldata->name);
+		rc = settings_delete(buffer);
+		zassert_equal(0, rc, "Can't delete %s: %d", buffer, rc);
+	}
+}
