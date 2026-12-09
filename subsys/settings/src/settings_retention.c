@@ -11,6 +11,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/retention/retention.h>
 #include <zephyr/settings/settings.h>
+#include <zephyr/sys/util.h>
 #include "settings_priv.h"
 
 LOG_MODULE_DECLARE(settings, CONFIG_SETTINGS_LOG_LEVEL);
@@ -246,8 +247,7 @@ tidy:
 		size_t i = 0U;
 
 		while (i < l) {
-			size_t write_len =
-				(i + sizeof(empty_data)) > l ? (l - i) : sizeof(empty_data);
+			size_t write_len = MIN(l - i, sizeof(empty_data));
 
 			rc = retention_write(cf->cf_retention, (cf->last_write_pos + i),
 					     empty_data, write_len);
