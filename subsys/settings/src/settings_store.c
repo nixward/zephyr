@@ -328,7 +328,9 @@ int settings_save_subtree_or_single_without_modification(const char *name,
 		}
 
 		return settings_save_subtree(name);
-	} else if (save_if_single_setting == false) {
+	}
+
+	if (save_if_single_setting == false) {
 		return -EPERM;
 	}
 
@@ -352,7 +354,9 @@ int settings_save_subtree_or_single_without_modification(const char *name,
 	if (value_size < 0) {
 		rc = value_size;
 		goto exit;
-	} else if (value_size == sizeof(read_buffer)) {
+	}
+
+	if (value_size == sizeof(read_buffer)) {
 		rc = -EDOM;
 		goto exit;
 	}
@@ -365,7 +369,7 @@ int settings_save_subtree_or_single_without_modification(const char *name,
 	 */
 	if (rc >= 0) {
 		rc = 0;
-	} else if (rc < 0) {
+	} else {
 		LOG_ERR("Saving single setting '%s' of length %d failed: %d", name, value_size,
 			rc);
 	}

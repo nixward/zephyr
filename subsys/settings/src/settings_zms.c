@@ -436,7 +436,9 @@ static int settings_zms_save(struct settings_store *cs, const char *name, const 
 				first_available_hash_index = i;
 			}
 			continue;
-		} else if (rc < 0) {
+		}
+
+		if (rc < 0) {
 			/* error while reading */
 			return rc;
 		}
@@ -468,7 +470,7 @@ static int settings_zms_save(struct settings_store *cs, const char *name, const 
 		/* At this step there is a free hash found */
 		name_hash = ZMS_UPDATE_COLLISION_NUM(name_hash, first_available_hash_index);
 		goto no_hash_collision;
-	} else if (collision_num > cf->hash_collision_num) {
+	} else {
 		/* We must create a new hash based on incremented collision_num */
 		if (collision_num > ZMS_MAX_COLLISIONS) {
 			/* At this step there is no more space to store hash values */
@@ -505,7 +507,9 @@ no_hash_collision:
 			      sizeof(struct settings_hash_linked_list));
 		if (rc >= 0) {
 			goto no_ll_update;
-		} else if (rc != -ENOENT) {
+		}
+
+		if (rc != -ENOENT) {
 			return rc;
 		}
 		/* else the LL node doesn't exist let's update it */
@@ -627,7 +631,9 @@ static int settings_zms_get_last_hash_ids(struct settings_zms *cf)
 			 * if it doesn't exist and recover it if it is broken
 			 */
 			return settings_zms_init_or_recover_ll(cf, ll_last_hash_id);
-		} else if (rc < 0) {
+		}
+
+		if (rc < 0) {
 			return rc;
 		}
 

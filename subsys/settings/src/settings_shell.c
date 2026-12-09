@@ -157,13 +157,15 @@ static int cmd_read(const struct shell *shell_ptr, size_t argc, char *argv[])
 
 	if (err) {
 		shell_error(shell_ptr, "Failed to load setting: %d", err);
-		err = -ENOEXEC;
-	} else if (!params.value_found) {
-		shell_error(shell_ptr, "Setting not found");
-		err = -ENOEXEC;
+		return -ENOEXEC;
 	}
 
-	return err;
+	if (!params.value_found) {
+		shell_error(shell_ptr, "Setting not found");
+		return -ENOEXEC;
+	}
+
+	return 0;
 }
 
 static int cmd_write(const struct shell *shell_ptr, size_t argc, char *argv[])

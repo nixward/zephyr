@@ -149,15 +149,21 @@ static int settings_retention_load(struct settings_store *cs, const struct setti
 			/* Empty data, finished loading */
 			LOG_DBG("Finished loading retentions settings, size: 0x%x", pos);
 			break;
-		} else if (lengths.length_name > SETTINGS_MAX_NAME_LEN) {
+		}
+
+		if (lengths.length_name > SETTINGS_MAX_NAME_LEN) {
 			LOG_ERR("Invalid name length: %d, max supported: %d",
 				lengths.length_name, SETTINGS_MAX_NAME_LEN);
 			return -EIO;
-		} else if (lengths.length_value > SETTINGS_MAX_VAL_LEN) {
+		}
+
+		if (lengths.length_value > SETTINGS_MAX_VAL_LEN) {
 			LOG_ERR("Invalid value length: %d, max supported: %d",
 				lengths.length_name, SETTINGS_MAX_VAL_LEN);
 			return -EIO;
-		} else if ((lengths.length_name + lengths.length_value + pos) > max_pos) {
+		}
+
+		if ((lengths.length_name + lengths.length_value + pos) > max_pos) {
 			LOG_ERR("Data length goes beyond retention area: 0x%x, max size: 0x%x",
 				(lengths.length_name + lengths.length_value + pos), max_pos);
 			return -EIO;
@@ -205,8 +211,10 @@ static int settings_retention_save(struct settings_store *cs, const char *name, 
 
 	if (lengths.length_name == 0) {
 		return -EINVAL;
-	} else if ((cf->last_write_pos + sizeof(lengths) + lengths.length_name + val_len) >
-		   retention_size(cf->cf_retention)) {
+	}
+
+	if ((cf->last_write_pos + sizeof(lengths) + lengths.length_name + val_len) >
+	    retention_size(cf->cf_retention)) {
 		return -E2BIG;
 	}
 
