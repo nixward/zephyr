@@ -434,7 +434,7 @@ static int settings_file_save(struct settings_store *cs, const char *name,
 	 * Check if we're writing the same value again.
 	 */
 	cdca.name = name;
-	cdca.val = (char *)value;
+	cdca.val = value;
 	cdca.is_dup = 0;
 	cdca.val_len = val_len;
 	settings_file_load_priv(cs, settings_line_dup_check_cb, &cdca, false);
