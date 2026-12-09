@@ -22,6 +22,8 @@ struct settings_file {
 	const char *cf_name;	/* filename */
 	int cf_maxlines;	/* max # of lines before compressing */
 	int cf_lines;		/* private */
+	uint32_t cf_writes;	/* private: writes so far, to detect writes during a load */
+	uint32_t cf_loads;	/* private: loads in progress */
 };
 
 /* register file to be source of settings */

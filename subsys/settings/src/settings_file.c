@@ -45,6 +45,8 @@ int settings_file_src(struct settings_file *cf)
 		return -EINVAL;
 	}
 	cf->cf_store.cs_itf = &settings_file_itf;
+	cf->cf_writes = 0U;
+	cf->cf_loads = 0U;
 	settings_src_register(&cf->cf_store);
 
 	return 0;
@@ -59,6 +61,8 @@ int settings_file_dst(struct settings_file *cf)
 		return -EINVAL;
 	}
 	cf->cf_store.cs_itf = &settings_file_itf;
+	cf->cf_writes = 0U;
+	cf->cf_loads = 0U;
 	settings_dst_register(&cf->cf_store);
 
 	return 0;
@@ -68,18 +72,26 @@ int settings_file_dst(struct settings_file *cf)
  * @brief Check if there is any duplicate of the current setting
  *
  * This function checks if there is any duplicated data further in the buffer.
+ * Lines past @p load_end were written while the load was in progress: the load
+ * does not visit them, so the newest of them is returned in @p newest instead,
+ * for the load to use in place of the current line.
  *
  * @param entry_ctx Current entry context
  * @param name      The name of the current entry
+ * @param load_end  File size when the load started
+ * @param newest    Newest duplicate written during the load, len is 0 if none
  *
- * @retval false No duplicates found
- * @retval true  Duplicate found
+ * @retval false No duplicate found before @p load_end, @p newest is set
+ * @retval true  Duplicate found before @p load_end, skip the current line
  */
 static bool settings_file_check_duplicate(
 				  const struct line_entry_ctx *entry_ctx,
-				  const char * const name)
+				  const char * const name, off_t load_end,
+				  struct line_entry_ctx *newest)
 {
 	struct line_entry_ctx entry2_ctx = *entry_ctx;
+
+	newest->len = 0;
 
 	/* Searching the duplicates */
 	while (settings_next_line_ctx(&entry2_ctx) == 0) {
@@ -96,11 +108,33 @@ static bool settings_file_check_duplicate(
 		}
 		name2[name2_len] = '\0';
 
-		if (!strcmp(name, name2)) {
+		if (strcmp(name, name2) != 0) {
+			continue;
+		}
+
+		if (entry2_ctx.seek < load_end) {
+			/* The load visits this duplicate later */
 			return true;
 		}
+
+		*newest = entry2_ctx;
 	}
 	return false;
+}
+
+/* Reopen the file so that reads see the lines written since it was opened */
+static int settings_file_reopen(struct settings_file *cf, struct fs_file_t *file)
+{
+	int rc;
+
+	rc = fs_close(file);
+	if (rc != 0) {
+		return rc;
+	}
+
+	fs_file_t_init(file);
+
+	return fs_open(file, cf->cf_name, FS_O_READ);
 }
 
 static int read_entry_len(const struct line_entry_ctx *entry_ctx, off_t off)
@@ -124,6 +158,9 @@ static int settings_file_load_priv(struct settings_store *cs, line_load_cb cb,
 		.seek = 0,
 		.len = 0 /* unknown length */
 	};
+	struct line_entry_ctx newest;
+	uint32_t writes;
+	off_t load_end;
 
 	lines = 0;
 
@@ -138,14 +175,36 @@ static int settings_file_load_priv(struct settings_store *cs, line_load_cb cb,
 		return -EINVAL;
 	}
 
+	/* Handlers can save and delete settings while the load is in progress.
+	 * Those writes append lines, which the load does not visit: it uses them
+	 * in place of the older lines for the same settings, and reopens the
+	 * file after each write so that it can read them.
+	 */
+	rc = fs_seek(&file, 0, FS_SEEK_END);
+	if (rc == 0) {
+		load_end = fs_tell(&file);
+		rc = (load_end < 0) ? (int)load_end : 0;
+	}
+	if (rc != 0) {
+		(void)fs_close(&file);
+		return rc;
+	}
+
 	while (1) {
 		char name[SETTINGS_MAX_NAME_LEN + SETTINGS_EXTRA_LEN + 1];
+		struct line_entry_ctx *value_ctx = &entry_ctx;
 		size_t name_len;
 		bool pass_entry = true;
 
 		rc = settings_next_line_ctx(&entry_ctx);
 		if (rc || entry_ctx.len == 0) {
 			break;
+		}
+
+		if (entry_ctx.seek >= load_end) {
+			/* Written during this load, only count it */
+			lines++;
+			continue;
 		}
 
 		rc = settings_line_name_read(name, sizeof(name), &name_len,
@@ -156,15 +215,30 @@ static int settings_file_load_priv(struct settings_store *cs, line_load_cb cb,
 		}
 		name[name_len] = '\0';
 
-		if (filter_duplicates &&
-		    (!read_entry_len(&entry_ctx, name_len+1) ||
-		     settings_file_check_duplicate(&entry_ctx, name))) {
-			pass_entry = false;
+		if (filter_duplicates) {
+			if (settings_file_check_duplicate(&entry_ctx, name, load_end, &newest)) {
+				pass_entry = false;
+			} else if (newest.len != 0) {
+				value_ctx = &newest;
+			} else {
+				/* No newer value */
+			}
+
+			if (read_entry_len(value_ctx, name_len + 1) == 0) {
+				pass_entry = false;
+			}
 		}
 		/*name, val-read_cb-ctx, val-off*/
 		/* take into account '=' separator after the name */
 		if (pass_entry) {
-			cb(name, (void *)&entry_ctx, name_len + 1, cb_arg);
+			writes = cf->cf_writes;
+			cb(name, (void *)value_ctx, name_len + 1, cb_arg);
+			if (cf->cf_writes != writes) {
+				rc = settings_file_reopen(cf, &file);
+				if (rc != 0) {
+					return rc;
+				}
+			}
 		}
 		lines++;
 	}
@@ -181,10 +255,17 @@ static int settings_file_load_priv(struct settings_store *cs, line_load_cb cb,
 static int settings_file_load(struct settings_store *cs,
 			      const struct settings_load_arg *arg)
 {
-	return settings_file_load_priv(cs,
-				       settings_line_load_cb,
-				       (void *)arg,
-				       true);
+	struct settings_file *cf = CONTAINER_OF(cs, struct settings_file, cf_store);
+	int rc;
+
+	cf->cf_loads++;
+	rc = settings_file_load_priv(cs,
+				     settings_line_load_cb,
+				     (void *)arg,
+				     true);
+	cf->cf_loads--;
+
+	return rc;
 }
 
 static void settings_tmpfile(char *dst, const char *src, char *pfx)
@@ -386,7 +467,14 @@ static int settings_file_save_priv(struct settings_store *cs, const char *name,
 
 	fs_file_t_init(&file);
 
-	if (cf->cf_maxlines && (cf->cf_lines + 1 >= cf->cf_maxlines)) {
+	/* Tell loads in progress to reopen the file, to read what is written now */
+	cf->cf_writes++;
+
+	/* Compressing replaces the file, so loads in progress would lose their
+	 * position in it: let the file grow past cf_maxlines until they finish.
+	 */
+	if ((cf->cf_loads == 0U) && (cf->cf_maxlines != 0) &&
+	    (cf->cf_lines + 1 >= cf->cf_maxlines)) {
 		/*
 		 * Compress before config file size exceeds
 		 * the max number of lines.
