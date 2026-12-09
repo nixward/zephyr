@@ -520,7 +520,9 @@ static int mkdir_if_not_exists(const char *path)
 	err = fs_stat(path, &entry);
 	if (err == -ENOENT) {
 		return fs_mkdir(path);
-	} else if (err) {
+	}
+
+	if (err) {
 		return err;
 	}
 

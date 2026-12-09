@@ -259,7 +259,9 @@ static int settings_psa_save(struct settings_store *cs, const char *name, const 
 	for (index = 0; index < CONFIG_SETTINGS_TFM_PSA_NUM_ENTRIES; index++) {
 		if (strncmp(entries[index].name, name, SETTINGS_MAX_NAME_LEN) == 0) {
 			break;
-		} else if (entries[index].val_len == 0) {
+		}
+
+		if (entries[index].val_len == 0) {
 			/* Setting already deleted */
 			if (delete) {
 				LOG_DBG("%s: %s Already deleted!", __func__, name);
