@@ -218,7 +218,7 @@ int settings_save_one(const char *name, const void *value, size_t val_len)
 
 	settings_lock_take();
 
-	rc = cs->cs_itf->csi_save(cs, name, (char *)value, val_len);
+	rc = cs->cs_itf->csi_save(cs, name, (const char *)value, val_len);
 
 	settings_lock_release();
 
