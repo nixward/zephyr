@@ -246,8 +246,7 @@ tidy:
 		size_t i = 0U;
 
 		while (i < l) {
-			size_t write_len =
-				(i + sizeof(empty_data)) > l ? (l - i) : sizeof(empty_data);
+			size_t write_len = MIN(l - i, sizeof(empty_data));
 
 			rc = retention_write(cf->cf_retention, (cf->last_write_pos + i),
 					     empty_data, write_len);
