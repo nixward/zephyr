@@ -44,10 +44,7 @@ int settings_line_write(const char *name, const char *value, size_t val_len,
 
 	add = sizeof(len_field) % wbs;
 	if (add) {
-		w_size = wbs - add;
-		if (rem < w_size) {
-			w_size = rem;
-		}
+		w_size = MIN(rem, wbs - add);
 
 		memcpy(w_buf + sizeof(len_field), name, w_size);
 		name += w_size;
@@ -278,6 +275,7 @@ int settings_line_entry_copy(void *dst_ctx, off_t dst_off, void *src_ctx,
 	int rc = -EINVAL;
 	char buf[32];
 	size_t chunk_size;
+	size_t write_size;
 
 	while (len) {
 		chunk_size = MIN(len, sizeof(buf));
@@ -295,12 +293,7 @@ int settings_line_entry_copy(void *dst_ctx, off_t dst_off, void *src_ctx,
 			break;
 		}
 
-		size_t write_size = chunk_size;
-
-		if (chunk_size % settings_io_cb.rwbs) {
-			write_size += settings_io_cb.rwbs -
-				      chunk_size % settings_io_cb.rwbs;
-		}
+		write_size = ROUND_UP(chunk_size, settings_io_cb.rwbs);
 
 		rc = settings_io_cb.write_cb(dst_ctx, dst_off, buf, write_size);
 
