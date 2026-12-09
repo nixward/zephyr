@@ -16,11 +16,9 @@
 #include <zephyr/kernel.h>
 #include "settings_priv.h"
 
-bool settings_subsys_initialized;
-
 int settings_subsys_init(void)
 {
-
+	static bool settings_subsys_initialized;
 	int err = 0;
 
 	settings_lock_take();
