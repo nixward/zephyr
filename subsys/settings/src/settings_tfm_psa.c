@@ -150,7 +150,7 @@ static int load_entries(void)
 	psa_status_t status;
 	size_t bytes_read;
 	psa_storage_uid_t uid = SETTINGS_PSA_UID_RANGE_BEGIN;
-	size_t read_size = SETTINGS_PSA_MAX_ASSET_SIZE;
+	size_t read_size;
 	size_t remaining = sizeof(entries);
 	uint8_t *data_ptr = (uint8_t *)&entries;
 	int i;
@@ -161,9 +161,7 @@ static int load_entries(void)
 	 * number of allocated UIDs and to allocate bytes in the most efficient way.
 	 */
 	while (remaining > 0) {
-		if (remaining < SETTINGS_PSA_MAX_ASSET_SIZE) {
-			read_size = remaining;
-		}
+		read_size = MIN(remaining, SETTINGS_PSA_MAX_ASSET_SIZE);
 
 		status = SETTINGS_PSA_GET(uid, 0, read_size, data_ptr, &bytes_read);
 		if (status) {
