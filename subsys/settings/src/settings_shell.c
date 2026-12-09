@@ -50,7 +50,7 @@ static int cmd_list(const struct shell *shell_ptr, size_t argc, char *argv[])
 
 	err = settings_load_subtree_direct(params.subtree, settings_list_callback, &params);
 
-	if (err) {
+	if (err != 0) {
 		shell_error(shell_ptr, "Failed to load settings: %d", err);
 		err = -ENOEXEC;
 	}
@@ -104,7 +104,7 @@ static int settings_read_callback(const char *key,
 		break;
 	case SETTINGS_VALUE_STRING:
 		for (i = 0; i < num_read_bytes; i++) {
-			if (!isprint(buffer[i])) {
+			if (isprint(buffer[i]) == 0) {
 				shell_error(params->shell_ptr, "Value is not a string");
 				return 0;
 			}
@@ -141,7 +141,7 @@ static int cmd_read(const struct shell *shell_ptr, size_t argc, char *argv[])
 
 	if (argc > 2) {
 		err = settings_parse_type(argv[1], &value_type);
-		if (err) {
+		if (err != 0) {
 			shell_error(shell_ptr, "Invalid type: %s", argv[1]);
 			return -EINVAL;
 		}
@@ -155,7 +155,7 @@ static int cmd_read(const struct shell *shell_ptr, size_t argc, char *argv[])
 
 	err = settings_load_subtree_direct(argv[argc - 1], settings_read_callback, &params);
 
-	if (err) {
+	if (err != 0) {
 		shell_error(shell_ptr, "Failed to load setting: %d", err);
 		return -ENOEXEC;
 	}
@@ -178,7 +178,7 @@ static int cmd_write(const struct shell *shell_ptr, size_t argc, char *argv[])
 
 	if (argc > 3) {
 		err = settings_parse_type(argv[1], &value_type);
-		if (err) {
+		if (err != 0) {
 			shell_error(shell_ptr, "Invalid type: %s", argv[1]);
 			return -EINVAL;
 		}
@@ -202,7 +202,7 @@ static int cmd_write(const struct shell *shell_ptr, size_t argc, char *argv[])
 
 	err = settings_save_one(argv[argc - 2], value, value_len);
 
-	if (err) {
+	if (err != 0) {
 		shell_error(shell_ptr, "Failed to write setting: %d", err);
 		err = -ENOEXEC;
 	}
@@ -216,7 +216,7 @@ static int cmd_delete(const struct shell *shell_ptr, size_t argc, char *argv[])
 
 	err = settings_delete(argv[1]);
 
-	if (err) {
+	if (err != 0) {
 		shell_error(shell_ptr, "Failed to delete setting: %d", err);
 		err = -ENOEXEC;
 	}

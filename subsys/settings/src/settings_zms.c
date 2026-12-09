@@ -82,13 +82,13 @@ static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_ha
 	}
 
 	/* update the previous element */
-	if (settings_element.previous_hash) {
+	if (settings_element.previous_hash != 0) {
 		rc = zms_read(&cf->cf_zms, settings_element.previous_hash, &settings_update_element,
 			      sizeof(struct settings_hash_linked_list));
 		if (rc < 0) {
 			return rc;
 		}
-		if (!settings_element.next_hash) {
+		if (settings_element.next_hash == 0) {
 			/* we are deleting the last element of the linked list,
 			 * let's update the second_to_last_hash_id
 			 */
@@ -109,7 +109,7 @@ static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_ha
 	}
 
 	/* update the next element */
-	if (settings_element.next_hash) {
+	if (settings_element.next_hash != 0) {
 		rc = zms_read(&cf->cf_zms, settings_element.next_hash, &settings_update_element,
 			      sizeof(struct settings_hash_linked_list));
 		if (rc < 0) {
@@ -121,7 +121,7 @@ static int settings_zms_unlink_ll_node(struct settings_zms *cf, uint32_t name_ha
 		if (rc < 0) {
 			return rc;
 		}
-		if (!settings_update_element.next_hash) {
+		if (settings_update_element.next_hash == 0) {
 			/* update second_to_last_hash_id */
 			cf->second_to_last_hash_id = settings_element.previous_hash;
 		}
@@ -187,7 +187,7 @@ static int settings_zms_load_subtree(struct settings_store *cs, const struct set
 		}
 		/* Found a name, this might not include a trailing \0 */
 		name[rc1] = '\0';
-		if (strcmp(arg->subtree, name)) {
+		if (strcmp(arg->subtree, name) != 0) {
 			/* Names are not equal let's continue to the next collision hash
 			 * if it exists.
 			 */
@@ -233,7 +233,7 @@ static uint32_t settings_zms_find_hash_from_name(struct settings_zms *cf, const 
 		}
 		/* Found a name, this might not include a trailing \0 */
 		r_name[rc] = '\0';
-		if (strcmp(name, r_name)) {
+		if (strcmp(name, r_name) != 0) {
 			/* Names are not equal let's continue to the next collision hash
 			 * if it exists.
 			 */
@@ -255,12 +255,12 @@ static ssize_t settings_zms_load_one(struct settings_store *cs, const char *name
 	uint32_t value_id;
 
 	/* verify that name is not NULL */
-	if (!name || !buf) {
+	if ((name == NULL) || (buf == NULL)) {
 		return -EINVAL;
 	}
 
 	name_hash = settings_zms_find_hash_from_name(cf, name);
-	if (name_hash) {
+	if (name_hash != 0) {
 		/* we found a name_hash corresponding to name */
 		value_id = ZMS_DATA_ID_FROM_HASH(name_hash);
 		rc = zms_read(&cf->cf_zms, value_id, buf, buf_len);
@@ -322,7 +322,7 @@ static int settings_zms_load(struct settings_store *cs, const struct settings_lo
 	/* If arg->subtree is not null we must first load settings in that subtree */
 	if (arg->subtree != NULL) {
 		ret = settings_zms_load_subtree(cs, arg);
-		if (ret) {
+		if (ret != 0) {
 			return ret;
 		}
 	}
@@ -345,7 +345,7 @@ static int settings_zms_load(struct settings_store *cs, const struct settings_lo
 		return ret;
 	}
 
-	while (ll_hash_id) {
+	while (ll_hash_id != 0) {
 		/* In the ZMS backend, each setting item is stored in two ZMS
 		 * entries one for the setting's name and one with the
 		 * setting's value.
@@ -387,7 +387,7 @@ static int settings_zms_load(struct settings_store *cs, const struct settings_lo
 		read_fn_arg.id = ZMS_DATA_ID_FROM_LL_NODE(prev_ll_hash_id);
 
 		ret = settings_call_set_handler(name, rc2, settings_zms_read_fn, &read_fn_arg, arg);
-		if (ret) {
+		if (ret != 0) {
 			return ret;
 		}
 	}
@@ -410,7 +410,7 @@ static int settings_zms_save(struct settings_store *cs, const char *name, const 
 	int first_available_hash_index = -1;
 	size_t name_len;
 
-	if (!name) {
+	if (name == NULL) {
 		return -EINVAL;
 	}
 
@@ -448,7 +448,7 @@ static int settings_zms_save(struct settings_store *cs, const char *name, const 
 		__ASSERT_NO_MSG(rc < sizeof(rdname));
 
 		rdname[rc] = '\0';
-		if ((rc == name_len) && !memcmp(name, rdname, rc)) {
+		if ((rc == name_len) && (memcmp(name, rdname, rc) == 0)) {
 			/* Hash exist and the names are equal, we should
 			 * not write the names again.
 			 */
@@ -567,12 +567,12 @@ static ssize_t settings_zms_get_val_len(struct settings_store *cs, const char *n
 	uint32_t name_hash = 0;
 
 	/* verify that name is not NULL */
-	if (!name) {
+	if (name == NULL) {
 		return -EINVAL;
 	}
 
 	name_hash = settings_zms_find_hash_from_name(cf, name);
-	if (name_hash) {
+	if (name_hash != 0) {
 		return zms_get_data_length(&cf->cf_zms, ZMS_DATA_ID_FROM_HASH(name_hash));
 	}
 
@@ -660,7 +660,7 @@ static int settings_zms_get_last_hash_ids(struct settings_zms *cf)
 
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
 		if ((cf->ll_cache_next < CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE) &&
-		    (settings_element.next_hash)) {
+		    (settings_element.next_hash != 0)) {
 			cf->ll_cache[cf->ll_cache_next] = settings_element;
 			cf->ll_cache_next = cf->ll_cache_next + 1;
 		}
@@ -671,7 +671,7 @@ static int settings_zms_get_last_hash_ids(struct settings_zms *cf)
 		cf->last_hash_id = ll_last_hash_id;
 		cf->second_to_last_hash_id = settings_element.previous_hash;
 		ll_last_hash_id = settings_element.next_hash;
-	} while (settings_element.next_hash);
+	} while (settings_element.next_hash != 0);
 
 #ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
 	cf->ll_has_changed = false;
@@ -694,7 +694,7 @@ static int settings_zms_backend_init(struct settings_zms *cf)
 	} else {
 		rc = zms_mount(&cf->cf_zms);
 	}
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 
@@ -717,7 +717,7 @@ int settings_backend_init(void)
 	uint32_t sector_cnt = 1;
 
 	rc = flash_area_open(SETTINGS_PARTITION, &fa);
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 
@@ -743,7 +743,7 @@ int settings_backend_init(void)
 	default_settings_zms.flash_dev = fa->fa_dev;
 
 	rc = settings_zms_backend_init(&default_settings_zms);
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 

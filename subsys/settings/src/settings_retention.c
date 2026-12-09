@@ -87,7 +87,7 @@ static const struct settings_store_itf settings_retention_itf = {
 
 static int settings_retention_src(struct settings_retention *cf)
 {
-	if (!retention_is_valid(cf->cf_retention)) {
+	if (retention_is_valid(cf->cf_retention) == 0) {
 		return -EIO;
 	}
 

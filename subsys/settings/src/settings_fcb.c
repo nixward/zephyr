@@ -59,9 +59,9 @@ int settings_fcb_src(struct settings_fcb *cf)
 	cf->cf_fcb.f_version = SETTINGS_FCB_VERS;
 	cf->cf_fcb.f_scratch_cnt = 1;
 
-	while (1) {
+	while (true) {
 		rc = fcb_init(settings_fcb_get_flash_area(), &cf->cf_fcb);
-		if (rc) {
+		if (rc != 0) {
 			return -EINVAL;
 		}
 
@@ -76,7 +76,7 @@ int settings_fcb_src(struct settings_fcb *cf)
 					cf->cf_fcb.f_active.fe_sector->fs_off,
 					cf->cf_fcb.f_active.fe_sector->fs_size);
 
-			if (rc) {
+			if (rc != 0) {
 				return -EIO;
 			}
 		} else {
@@ -120,13 +120,12 @@ static bool settings_fcb_check_duplicate(struct settings_fcb *cf,
 		char name2[SETTINGS_MAX_NAME_LEN + SETTINGS_EXTRA_LEN + 1];
 		size_t name2_len;
 
-		if (settings_line_name_read(name2, sizeof(name2), &name2_len,
-					    &entry2_ctx)) {
+		if (settings_line_name_read(name2, sizeof(name2), &name2_len, &entry2_ctx) != 0) {
 			LOG_ERR("failed to load line");
 			continue;
 		}
 		name2[name2_len] = '\0';
-		if (!strcmp(name, name2)) {
+		if (strcmp(name, name2) == 0) {
 			return true;
 		}
 	}
@@ -161,15 +160,14 @@ static int settings_fcb_load_priv(struct settings_store *cs,
 
 		rc2 = settings_line_name_read(name, sizeof(name), &name_len,
 					     (void *)&entry_ctx);
-		if (rc2) {
+		if (rc2 != 0) {
 			LOG_ERR("Failed to load line name: %d", rc2);
 			continue;
 		}
 		name[name_len] = '\0';
 
-		if (filter_duplicates &&
-		    (!read_entry_len(&entry_ctx, name_len+1) ||
-		     settings_fcb_check_duplicate(cf, &entry_ctx, name))) {
+		if (filter_duplicates && ((read_entry_len(&entry_ctx, name_len + 1) == 0) ||
+					  settings_fcb_check_duplicate(cf, &entry_ctx, name))) {
 			pass_entry = false;
 		}
 		/*name, val-read_cb-ctx, val-off*/
@@ -221,7 +219,7 @@ static void settings_fcb_compress(struct settings_fcb *cf)
 	uint8_t rbs;
 
 	rc = fcb_append_to_scratch(&cf->cf_fcb);
-	if (rc) {
+	if (rc != 0) {
 		return; /* XXX */
 	}
 
@@ -241,7 +239,7 @@ static void settings_fcb_compress(struct settings_fcb *cf)
 
 		rc = settings_line_name_read(name1, sizeof(name1), &val1_off,
 					     &loc1);
-		if (rc) {
+		if (rc != 0) {
 			continue;
 		}
 
@@ -260,17 +258,16 @@ static void settings_fcb_compress(struct settings_fcb *cf)
 
 			rc = settings_line_name_read(name2, sizeof(name2),
 						     &val2_off, &loc2);
-			if (rc) {
+			if (rc != 0) {
 				continue;
 			}
 
-			if ((val1_off == val2_off) &&
-			    !memcmp(name1, name2, val1_off)) {
+			if ((val1_off == val2_off) && (memcmp(name1, name2, val1_off) == 0)) {
 				copy = 0;
 				break;
 			}
 		}
-		if (!copy) {
+		if (copy == 0) {
 			continue;
 		}
 
@@ -278,13 +275,13 @@ static void settings_fcb_compress(struct settings_fcb *cf)
 		 * Can't find one. Must copy.
 		 */
 		rc = fcb_append(&cf->cf_fcb, loc1.loc.fe_data_len, &loc2.loc);
-		if (rc) {
+		if (rc != 0) {
 			continue;
 		}
 
 		rc = settings_line_entry_copy(&loc2, 0, &loc1, 0,
 					      loc1.loc.fe_data_len);
-		if (rc) {
+		if (rc != 0) {
 			continue;
 		}
 		rc = fcb_append_finish(&cf->cf_fcb, &loc2.loc);
@@ -326,7 +323,7 @@ static int settings_fcb_save_priv(struct settings_store *cs, const char *name,
 	int rc = -EINVAL;
 	int i;
 
-	if (!name) {
+	if (name == NULL) {
 		return -EINVAL;
 	}
 
@@ -343,7 +340,7 @@ static int settings_fcb_save_priv(struct settings_store *cs, const char *name,
 			settings_fcb_compress(cf);
 		}
 	}
-	if (rc) {
+	if (rc != 0) {
 		return -EINVAL;
 	}
 
@@ -353,7 +350,7 @@ static int settings_fcb_save_priv(struct settings_store *cs, const char *name,
 
 	if (rc != -EIO) {
 		i = fcb_append_finish(&cf->cf_fcb, &loc.loc);
-		if (!rc) {
+		if (rc == 0) {
 			rc = i;
 		}
 	}

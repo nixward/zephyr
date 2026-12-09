@@ -113,7 +113,7 @@ static uint16_t settings_nvs_cache_match(struct settings_nvs *cf, const char *na
 
 		rdname[rc] = '\0';
 
-		if (strcmp(name, rdname)) {
+		if (strcmp(name, rdname) != 0) {
 			continue;
 		}
 
@@ -143,7 +143,7 @@ static int settings_nvs_load(struct settings_store *cs,
 
 	name_id = cf->last_name_id + 1;
 
-	while (1) {
+	while (true) {
 
 		name_id--;
 		if (name_id == NVS_NAMECNT_ID) {
@@ -213,7 +213,7 @@ static int settings_nvs_load(struct settings_store *cs,
 			name, rc2,
 			settings_nvs_read_fn, &read_fn_arg,
 			(void *)arg);
-		if (ret) {
+		if (ret != 0) {
 			break;
 		}
 	}
@@ -229,7 +229,7 @@ static int settings_nvs_save(struct settings_store *cs, const char *name,
 	bool delete, write_name;
 	int rc = 0;
 
-	if (!name) {
+	if (name == NULL) {
 		return -EINVAL;
 	}
 
@@ -259,7 +259,7 @@ static int settings_nvs_save(struct settings_store *cs, const char *name,
 	}
 #endif
 
-	while (1) {
+	while (true) {
 		name_id--;
 		if (name_id == NVS_NAMECNT_ID) {
 			break;
@@ -281,7 +281,7 @@ static int settings_nvs_save(struct settings_store *cs, const char *name,
 
 		rdname[rc] = '\0';
 
-		if (strcmp(name, rdname)) {
+		if (strcmp(name, rdname) != 0) {
 			continue;
 		}
 
@@ -378,7 +378,7 @@ int settings_nvs_backend_init(struct settings_nvs *cf)
 	}
 
 	rc = nvs_mount(&cf->cf_nvs);
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 
@@ -406,7 +406,7 @@ int settings_backend_init(void)
 	uint32_t sector_cnt = 1;
 
 	rc = flash_area_open(SETTINGS_PARTITION, &fa);
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 
@@ -433,13 +433,13 @@ int settings_backend_init(void)
 	default_settings_nvs.flash_dev = fa->fa_dev;
 
 	rc = settings_nvs_backend_init(&default_settings_nvs);
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 
 	rc = settings_nvs_src(&default_settings_nvs);
 
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 

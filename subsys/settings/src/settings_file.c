@@ -39,7 +39,7 @@ static const struct settings_store_itf settings_file_itf = {
  */
 int settings_file_src(struct settings_file *cf)
 {
-	if (!cf->cf_name) {
+	if (cf->cf_name == NULL) {
 		return -EINVAL;
 	}
 	cf->cf_store.cs_itf = &settings_file_itf;
@@ -53,7 +53,7 @@ int settings_file_src(struct settings_file *cf)
  */
 int settings_file_dst(struct settings_file *cf)
 {
-	if (!cf->cf_name) {
+	if (cf->cf_name == NULL) {
 		return -EINVAL;
 	}
 	cf->cf_store.cs_itf = &settings_file_itf;
@@ -88,13 +88,12 @@ static bool settings_file_check_duplicate(
 			break;
 		}
 
-		if (settings_line_name_read(name2, sizeof(name2), &name2_len,
-					    &entry2_ctx)) {
+		if (settings_line_name_read(name2, sizeof(name2), &name2_len, &entry2_ctx) != 0) {
 			continue;
 		}
 		name2[name2_len] = '\0';
 
-		if (!strcmp(name, name2)) {
+		if (strcmp(name, name2) == 0) {
 			return true;
 		}
 	}
@@ -136,27 +135,26 @@ static int settings_file_load_priv(struct settings_store *cs, line_load_cb cb,
 		return -EINVAL;
 	}
 
-	while (1) {
+	while (true) {
 		char name[SETTINGS_MAX_NAME_LEN + SETTINGS_EXTRA_LEN + 1];
 		size_t name_len;
 		bool pass_entry = true;
 
 		rc = settings_next_line_ctx(&entry_ctx);
-		if (rc || entry_ctx.len == 0) {
+		if ((rc != 0) || entry_ctx.len == 0) {
 			break;
 		}
 
 		rc = settings_line_name_read(name, sizeof(name), &name_len,
 					     &entry_ctx);
 
-		if (rc || name_len == 0) {
+		if ((rc != 0) || name_len == 0) {
 			break;
 		}
 		name[name_len] = '\0';
 
-		if (filter_duplicates &&
-		    (!read_entry_len(&entry_ctx, name_len+1) ||
-		     settings_file_check_duplicate(&entry_ctx, name))) {
+		if (filter_duplicates && ((read_entry_len(&entry_ctx, name_len + 1) == 0) ||
+					  settings_file_check_duplicate(&entry_ctx, name))) {
 			pass_entry = false;
 		}
 		/*name, val-read_cb-ctx, val-off*/
@@ -205,7 +203,7 @@ static int settings_file_create_or_replace(struct fs_file_t *zfp,
 
 	if (fs_stat(file_name, &entry) == 0) {
 		if (entry.type == FS_DIR_ENTRY_FILE) {
-			if (fs_unlink(file_name)) {
+			if (fs_unlink(file_name) != 0) {
 				return -EIO;
 			}
 		} else {
@@ -255,7 +253,7 @@ static int settings_file_save_and_compress(struct settings_file *cf,
 
 	settings_tmpfile(tmp_file, cf->cf_name, ".cmp");
 
-	if (settings_file_create_or_replace(&wf, tmp_file)) {
+	if (settings_file_create_or_replace(&wf, tmp_file) != 0) {
 		fs_close(&rf);
 		return -ENOEXEC;
 	}
@@ -263,17 +261,17 @@ static int settings_file_save_and_compress(struct settings_file *cf,
 	lines = 0;
 	new_name_len = strlen(name);
 
-	while (1) {
+	while (true) {
 		rc = settings_next_line_ctx(&loc1);
 
-		if (rc || loc1.len == 0) {
+		if ((rc != 0) || loc1.len == 0) {
 			/* try to amend new value to the compressed file */
 			break;
 		}
 
 		rc = settings_line_name_read(name1, sizeof(name1), &val1_off,
 					     &loc1);
-		if (rc) {
+		if (rc != 0) {
 			/* try to process next line */
 			continue;
 		}
@@ -286,20 +284,19 @@ static int settings_file_save_and_compress(struct settings_file *cf,
 		}
 
 		/* avoid copying value which will be overwritten by new value*/
-		if ((val1_off == new_name_len) &&
-		    !memcmp(name1, name, val1_off)) {
+		if ((val1_off == new_name_len) && (memcmp(name1, name, val1_off) == 0)) {
 			continue;
 		}
 
 		loc2 = loc1;
 
 		copy = 1;
-		while (1) {
+		while (true) {
 			size_t val2_off;
 
 			rc = settings_next_line_ctx(&loc2);
 
-			if (rc || loc2.len == 0) {
+			if ((rc != 0) || loc2.len == 0) {
 				/* try to amend new value to */
 				/* the compressed file */
 				break;
@@ -307,17 +304,16 @@ static int settings_file_save_and_compress(struct settings_file *cf,
 
 			rc = settings_line_name_read(name2, sizeof(name2),
 						     &val2_off, &loc2);
-			if (rc) {
+			if (rc != 0) {
 				/* try to process next line */
 				continue;
 			}
-			if ((val1_off == val2_off) &&
-			    !memcmp(name1, name2, val1_off)) {
+			if ((val1_off == val2_off) && (memcmp(name1, name2, val1_off) == 0)) {
 				copy = 0; /* newer version doesn't exist */
 				break;
 			}
 		}
-		if (!copy) {
+		if (copy == 0) {
 			continue;
 		}
 
@@ -325,7 +321,7 @@ static int settings_file_save_and_compress(struct settings_file *cf,
 		loc2.len += 2;
 		loc2.seek -= 2;
 		rc = settings_line_entry_copy(&loc3, 0, &loc2, 0, loc2.len);
-		if (rc) {
+		if (rc != 0) {
 			/* compressed file might be corrupted */
 			goto end_rolback;
 		}
@@ -335,7 +331,7 @@ static int settings_file_save_and_compress(struct settings_file *cf,
 
 	/* at last store the new value */
 	rc = settings_line_write(name, value, val_len, 0, &loc3);
-	if (rc) {
+	if (rc != 0) {
 		/* compressed file might be corrupted */
 		goto end_rolback;
 	}
@@ -343,7 +339,7 @@ static int settings_file_save_and_compress(struct settings_file *cf,
 	rc = fs_close(&wf);
 	rc2 = fs_close(&rf);
 	if (rc == 0 && rc2 == 0) {
-		if (fs_rename(tmp_file, cf->cf_name)) {
+		if (fs_rename(tmp_file, cf->cf_name) != 0) {
 			return -ENOENT;
 		}
 		cf->cf_lines = lines + 1;
@@ -376,13 +372,13 @@ static int settings_file_save_priv(struct settings_store *cs, const char *name,
 	int rc2;
 	int rc;
 
-	if (!name) {
+	if (name == NULL) {
 		return -EINVAL;
 	}
 
 	fs_file_t_init(&file);
 
-	if (cf->cf_maxlines && (cf->cf_lines + 1 >= cf->cf_maxlines)) {
+	if ((cf->cf_maxlines != 0) && (cf->cf_lines + 1 >= cf->cf_maxlines)) {
 		/*
 		 * Compress before config file size exceeds
 		 * the max number of lines.
@@ -460,7 +456,7 @@ static int read_handler(void *ctx, off_t off, char *buf, size_t *len)
 	}
 
 	rc = fs_seek(file, entry_ctx->seek + off, FS_SEEK_SET);
-	if (rc) {
+	if (rc != 0) {
 		goto end;
 	}
 
@@ -518,7 +514,7 @@ static int mkdir_if_not_exists(const char *path)
 		return fs_mkdir(path);
 	}
 
-	if (err) {
+	if (err != 0) {
 		return err;
 	}
 
@@ -539,7 +535,7 @@ static int mkdir_for_file(const char *file_path)
 			dir_path[i] = '\0';
 
 			err = mkdir_if_not_exists(dir_path);
-			if (err) {
+			if (err != 0) {
 				return err;
 			}
 		}
@@ -559,12 +555,12 @@ int settings_backend_init(void)
 	int rc;
 
 	rc = settings_file_src(&config_init_settings_file);
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 
 	rc = settings_file_dst(&config_init_settings_file);
-	if (rc) {
+	if (rc != 0) {
 		return rc;
 	}
 

@@ -145,7 +145,7 @@ ssize_t settings_get_val_len(const char *name)
 	 */
 	settings_lock_take();
 	SYS_SLIST_FOR_EACH_CONTAINER(&settings_load_srcs, cs, cs_next) {
-		if (cs->cs_itf->csi_get_val_len) {
+		if (cs->cs_itf->csi_get_val_len != NULL) {
 			val_len = cs->cs_itf->csi_get_val_len(cs, name);
 		} else {
 			const struct settings_load_arg arg = {
@@ -178,7 +178,7 @@ ssize_t settings_load_one(const char *name, void *buf, size_t buf_len)
 	 */
 	settings_lock_take();
 	SYS_SLIST_FOR_EACH_CONTAINER(&settings_load_srcs, cs, cs_next) {
-		if (cs->cs_itf->csi_load_one) {
+		if (cs->cs_itf->csi_load_one != NULL) {
 			rc = cs->cs_itf->csi_load_one(cs, name, (char *)buf, buf_len);
 			val_len = (rc >= 0) ? rc : 0;
 		} else {
@@ -212,7 +212,7 @@ int settings_save_one(const char *name, const void *value, size_t val_len)
 	struct settings_store *cs;
 
 	cs = settings_save_dst;
-	if (!cs) {
+	if (cs == NULL) {
 		return -ENOENT;
 	}
 
@@ -242,22 +242,22 @@ int settings_save_subtree(const char *subtree)
 	int rc2;
 
 	cs = settings_save_dst;
-	if (!cs) {
+	if (cs == NULL) {
 		return -ENOENT;
 	}
 
-	if (cs->cs_itf->csi_save_start) {
+	if (cs->cs_itf->csi_save_start != NULL) {
 		cs->cs_itf->csi_save_start(cs);
 	}
 	rc = 0;
 
 	STRUCT_SECTION_FOREACH(settings_handler_static, ch) {
-		if (subtree && !settings_name_steq(ch->name, subtree, NULL)) {
+		if ((subtree != NULL) && (settings_name_steq(ch->name, subtree, NULL) == 0)) {
 			continue;
 		}
-		if (ch->h_export) {
+		if (ch->h_export != NULL) {
 			rc2 = ch->h_export(settings_save_one);
-			if (!rc) {
+			if (rc == 0) {
 				rc = rc2;
 			}
 		}
@@ -266,19 +266,19 @@ int settings_save_subtree(const char *subtree)
 #if defined(CONFIG_SETTINGS_DYNAMIC_HANDLERS)
 	struct settings_handler *ch;
 	SYS_SLIST_FOR_EACH_CONTAINER(&settings_handlers, ch, node) {
-		if (subtree && !settings_name_steq(ch->name, subtree, NULL)) {
+		if ((subtree != NULL) && (settings_name_steq(ch->name, subtree, NULL) == 0)) {
 			continue;
 		}
-		if (ch->h_export) {
+		if (ch->h_export != NULL) {
 			rc2 = ch->h_export(settings_save_one);
-			if (!rc) {
+			if (rc == 0) {
 				rc = rc2;
 			}
 		}
 	}
 #endif /* CONFIG_SETTINGS_DYNAMIC_HANDLERS */
 
-	if (cs->cs_itf->csi_save_end) {
+	if (cs->cs_itf->csi_save_end != NULL) {
 		cs->cs_itf->csi_save_end(cs);
 	}
 	return rc;
@@ -288,11 +288,11 @@ int settings_storage_get(void **storage)
 {
 	struct settings_store *cs = settings_save_dst;
 
-	if (!cs) {
+	if (cs == NULL) {
 		return -ENOENT;
 	}
 
-	if (cs->cs_itf->csi_storage_get) {
+	if (cs->cs_itf->csi_storage_get != NULL) {
 		*storage = cs->cs_itf->csi_storage_get(cs);
 	}
 

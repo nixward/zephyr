@@ -30,11 +30,11 @@ int settings_runtime_set(const char *name, const void *data, size_t len)
 	struct read_cb_arg arg;
 
 	ch = settings_parse_and_lookup(name, &name_key);
-	if (!ch) {
+	if (ch == NULL) {
 		return -EINVAL;
 	}
 
-	if (!ch->h_set) {
+	if (ch->h_set == NULL) {
 		return -ENOTSUP;
 	}
 
@@ -49,11 +49,11 @@ int settings_runtime_get(const char *name, void *data, size_t len)
 	const char *name_key;
 
 	ch = settings_parse_and_lookup(name, &name_key);
-	if (!ch) {
+	if (ch == NULL) {
 		return -EINVAL;
 	}
 
-	if (!ch->h_get) {
+	if (ch->h_get == NULL) {
 		return -ENOTSUP;
 	}
 
@@ -66,11 +66,11 @@ int settings_runtime_commit(const char *name)
 	const char *name_key;
 
 	ch = settings_parse_and_lookup(name, &name_key);
-	if (!ch) {
+	if (ch == NULL) {
 		return -EINVAL;
 	}
 
-	if (ch->h_commit) {
+	if (ch->h_commit != NULL) {
 		return ch->h_commit();
 	} else {
 		return 0;

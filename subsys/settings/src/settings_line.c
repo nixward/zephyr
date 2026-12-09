@@ -43,7 +43,7 @@ int settings_line_write(const char *name, const char *value, size_t val_len,
 
 
 	add = sizeof(len_field) % wbs;
-	if (add) {
+	if (add != 0) {
 		w_size = MIN(rem, wbs - add);
 
 		memcpy(w_buf + sizeof(len_field), name, w_size);
@@ -53,7 +53,7 @@ int settings_line_write(const char *name, const char *value, size_t val_len,
 
 	w_size += sizeof(len_field);
 	if (w_size % wbs == 0) {
-		if (settings_io_cb.write_cb(cb_arg, w_loc, w_buf, w_size)) {
+		if (settings_io_cb.write_cb(cb_arg, w_loc, w_buf, w_size) != 0) {
 			return -EIO;
 		}
 	}
@@ -63,15 +63,14 @@ int settings_line_write(const char *name, const char *value, size_t val_len,
 	w_size = rem - rem % wbs;
 	rem %= wbs;
 
-	if (w_size != 0 &&
-	    settings_io_cb.write_cb(cb_arg, w_loc, name, w_size)) {
+	if (w_size != 0 && (settings_io_cb.write_cb(cb_arg, w_loc, name, w_size) != 0)) {
 		return -EIO;
 	}
 	w_loc += w_size;
 	name += w_size;
 	w_size = rem;
 
-	if (rem) {
+	if (rem != 0) {
 		memcpy(w_buf, name, rem);
 	}
 
@@ -81,9 +80,9 @@ int settings_line_write(const char *name, const char *value, size_t val_len,
 	rem = val_len;
 	done = false;
 
-	while (1) {
+	while (true) {
 		while (w_size < sizeof(w_buf)) {
-			if (rem) {
+			if (rem != 0) {
 				add = MIN(rem, sizeof(w_buf) - w_size);
 				memcpy(&w_buf[w_size], value, add);
 				value += add;
@@ -91,7 +90,7 @@ int settings_line_write(const char *name, const char *value, size_t val_len,
 				w_size += add;
 			} else {
 				add = (w_size) % wbs;
-				if (add) {
+				if (add != 0) {
 					add = wbs - add;
 					memset(&w_buf[w_size], '\0',
 					       add);
@@ -102,7 +101,7 @@ int settings_line_write(const char *name, const char *value, size_t val_len,
 			}
 		}
 
-		if (settings_io_cb.write_cb(cb_arg, w_loc, w_buf, w_size)) {
+		if (settings_io_cb.write_cb(cb_arg, w_loc, w_buf, w_size) != 0) {
 			return -EIO;
 		}
 
@@ -183,14 +182,14 @@ static int settings_line_raw_read_until(off_t seek, char *out, size_t len_req,
 
 	rem_size = len_req;
 
-	while (rem_size) {
+	while (rem_size != 0) {
 		off = seek / rbs * rbs;
 
 		read_size = sizeof(temp_buf);
 		exp_size = read_size;
 
 		rc = settings_io_cb.read_cb(cb_arg, off, temp_buf, &read_size);
-		if (rc) {
+		if (rc != 0) {
 			return -EIO;
 		}
 
@@ -211,7 +210,7 @@ static int settings_line_raw_read_until(off_t seek, char *out, size_t len_req,
 
 		rem_size -= len;
 
-		if (exp_size > read_size || rc) {
+		if (exp_size > read_size || (rc != 0)) {
 			break;
 		}
 
@@ -277,11 +276,11 @@ int settings_line_entry_copy(void *dst_ctx, off_t dst_off, void *src_ctx,
 	size_t chunk_size;
 	size_t write_size;
 
-	while (len) {
+	while (len != 0) {
 		chunk_size = MIN(len, sizeof(buf));
 
 		rc = settings_io_cb.read_cb(src_ctx, src_off, buf, &chunk_size);
-		if (rc) {
+		if (rc != 0) {
 			break;
 		}
 
@@ -297,7 +296,7 @@ int settings_line_entry_copy(void *dst_ctx, off_t dst_off, void *src_ctx,
 
 		rc = settings_io_cb.write_cb(dst_ctx, dst_off, buf, write_size);
 
-		if (rc) {
+		if (rc != 0) {
 			break;
 		}
 
@@ -341,7 +340,7 @@ static int settings_line_cmp(char const *val, size_t val_len,
 		len_read = exp_len = MIN(sizeof(buf), rem);
 		rc = settings_line_val_read(val_off, off, buf, len_read,
 					    &len_read, val_read_cb_ctx);
-		if (rc) {
+		if (rc != 0) {
 			break;
 		}
 
@@ -351,7 +350,7 @@ static int settings_line_cmp(char const *val, size_t val_len,
 		}
 
 		rc = memcmp(val, buf, len_read);
-		if (rc) {
+		if (rc != 0) {
 			break;
 		}
 		val += len_read;
@@ -368,7 +367,7 @@ int settings_line_dup_check_cb(const char *name, void *val_read_cb_ctx,
 	size_t len_read;
 
 	cdca = (struct settings_line_dup_check_arg *)cb_arg;
-	if (strcmp(name, cdca->name)) {
+	if (strcmp(name, cdca->name) != 0) {
 		return 0;
 	}
 
@@ -378,8 +377,7 @@ int settings_line_dup_check_cb(const char *name, void *val_read_cb_ctx,
 	} else if (len_read == 0) {
 		cdca->is_dup = 1;
 	} else {
-		if (!settings_line_cmp(cdca->val, cdca->val_len,
-				       val_read_cb_ctx, off)) {
+		if (settings_line_cmp(cdca->val, cdca->val_len, val_read_cb_ctx, off) == 0) {
 			cdca->is_dup = 1;
 		} else {
 			cdca->is_dup = 0;

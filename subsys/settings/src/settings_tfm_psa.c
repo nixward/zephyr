@@ -126,7 +126,7 @@ static int store_entries_sync(void)
 	while (remaining > 0) {
 		write_size = MIN(remaining, SETTINGS_PSA_MAX_ASSET_SIZE);
 		status = SETTINGS_PSA_SET(uid, write_size, data_ptr, PSA_STORAGE_FLAG_NONE);
-		if (status) {
+		if (status != PSA_SUCCESS) {
 			LOG_ERR("Error storing %zu bytes of metadata! Bytes Remaining: %zu, "
 				"status: %d",
 				write_size, remaining, status);
@@ -163,7 +163,7 @@ static int load_entries(void)
 		read_size = MIN(remaining, SETTINGS_PSA_MAX_ASSET_SIZE);
 
 		status = SETTINGS_PSA_GET(uid, 0, read_size, data_ptr, &bytes_read);
-		if (status) {
+		if (status != PSA_SUCCESS) {
 			return status;
 		}
 
@@ -218,7 +218,7 @@ static int settings_psa_load(struct settings_store *cs, const struct settings_lo
 			ret = settings_call_set_handler(entries[i].name, entries[i].val_len,
 							settings_psa_read_fn, (void *)&i,
 							arg);
-			if (ret) {
+			if (ret != 0) {
 				return ret;
 			}
 		}

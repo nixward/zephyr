@@ -73,11 +73,11 @@ int settings_register(struct settings_handler *handler)
 
 int settings_name_steq(const char *name, const char *key, const char **next)
 {
-	if (next) {
+	if (next != NULL) {
 		*next = NULL;
 	}
 
-	if ((!name) || (!key)) {
+	if ((name == NULL) || (key == NULL)) {
 		return 0;
 	}
 
@@ -97,7 +97,7 @@ int settings_name_steq(const char *name, const char *key, const char **next)
 	}
 
 	if (*name == SETTINGS_NAME_SEPARATOR) {
-		if (next) {
+		if (next != NULL) {
 			*next = name + 1;
 		}
 		return 1;
@@ -114,11 +114,11 @@ int settings_name_next(const char *name, const char **next)
 {
 	int rc = 0;
 
-	if (next) {
+	if (next != NULL) {
 		*next = NULL;
 	}
 
-	if (!name) {
+	if (name == NULL) {
 		return 0;
 	}
 
@@ -133,7 +133,7 @@ int settings_name_next(const char *name, const char **next)
 	}
 
 	if (*name == SETTINGS_NAME_SEPARATOR) {
-		if (next) {
+		if (next != NULL) {
 			*next = name + 1;
 		}
 		return rc;
@@ -149,24 +149,24 @@ struct settings_handler_static *settings_parse_and_lookup(const char *name,
 	const char *tmpnext;
 
 	bestmatch = NULL;
-	if (next) {
+	if (next != NULL) {
 		*next = NULL;
 	}
 
 	STRUCT_SECTION_FOREACH(settings_handler_static, ch) {
-		if (!settings_name_steq(name, ch->name, &tmpnext)) {
+		if (settings_name_steq(name, ch->name, &tmpnext) == 0) {
 			continue;
 		}
-		if (!bestmatch) {
+		if (bestmatch == NULL) {
 			bestmatch = ch;
-			if (next) {
+			if (next != NULL) {
 				*next = tmpnext;
 			}
 			continue;
 		}
-		if (settings_name_steq(ch->name, bestmatch->name, NULL)) {
+		if (settings_name_steq(ch->name, bestmatch->name, NULL) != 0) {
 			bestmatch = ch;
-			if (next) {
+			if (next != NULL) {
 				*next = tmpnext;
 			}
 		}
@@ -176,19 +176,19 @@ struct settings_handler_static *settings_parse_and_lookup(const char *name,
 	struct settings_handler *ch;
 
 	SYS_SLIST_FOR_EACH_CONTAINER(&settings_handlers, ch, node) {
-		if (!settings_name_steq(name, ch->name, &tmpnext)) {
+		if (settings_name_steq(name, ch->name, &tmpnext) == 0) {
 			continue;
 		}
-		if (!bestmatch) {
+		if (bestmatch == NULL) {
 			bestmatch = (struct settings_handler_static *)ch;
-			if (next) {
+			if (next != NULL) {
 				*next = tmpnext;
 			}
 			continue;
 		}
-		if (settings_name_steq(ch->name, bestmatch->name, NULL)) {
+		if (settings_name_steq(ch->name, bestmatch->name, NULL) != 0) {
 			bestmatch = (struct settings_handler_static *)ch;
-			if (next) {
+			if (next != NULL) {
 				*next = tmpnext;
 			}
 		}
@@ -206,19 +206,19 @@ int settings_call_set_handler(const char *name,
 	int rc;
 	const char *name_key = name;
 
-	if (load_arg && load_arg->subtree &&
-	    !settings_name_steq(name, load_arg->subtree, &name_key)) {
+	if ((load_arg != NULL) && (load_arg->subtree != NULL) &&
+	    (settings_name_steq(name, load_arg->subtree, &name_key) == 0)) {
 		return 0;
 	}
 
-	if (load_arg && load_arg->cb) {
+	if ((load_arg != NULL) && (load_arg->cb != NULL)) {
 		rc = load_arg->cb(name_key, len, read_cb, read_cb_arg,
 				  load_arg->param);
 	} else {
 		struct settings_handler_static *ch;
 
 		ch = settings_parse_and_lookup(name, &name_key);
-		if (!ch) {
+		if (ch == NULL) {
 			return 0;
 		}
 
@@ -271,18 +271,19 @@ int settings_commit_subtree(const char *subtree)
 		int next_cprio = cprio;
 
 		STRUCT_SECTION_FOREACH(settings_handler_static, ch) {
-			if (subtree && !settings_name_steq(ch->name, subtree, NULL)) {
+			if ((subtree != NULL) &&
+			    (settings_name_steq(ch->name, subtree, NULL) == 0)) {
 				continue;
 			}
 
-			if (ch->h_commit) {
+			if (ch->h_commit != NULL) {
 				next_cprio = set_next_cprio(ch->cprio, cprio, next_cprio);
 				if (ch->cprio != cprio) {
 					continue;
 				}
 
 				rc2 = ch->h_commit();
-				if (!rc) {
+				if (rc == 0) {
 					rc = rc2;
 				}
 			}
@@ -292,18 +293,19 @@ int settings_commit_subtree(const char *subtree)
 			struct settings_handler *ch;
 
 			SYS_SLIST_FOR_EACH_CONTAINER(&settings_handlers, ch, node) {
-				if (subtree && !settings_name_steq(ch->name, subtree, NULL)) {
+				if ((subtree != NULL) &&
+				    (settings_name_steq(ch->name, subtree, NULL) == 0)) {
 					continue;
 				}
 
-				if (ch->h_commit) {
+				if (ch->h_commit != NULL) {
 					next_cprio = set_next_cprio(ch->cprio, cprio, next_cprio);
 					if (ch->cprio != cprio) {
 						continue;
 					}
 
 					rc2 = ch->h_commit();
-					if (!rc) {
+					if (rc == 0) {
 						rc = rc2;
 					}
 				}
