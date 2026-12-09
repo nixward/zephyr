@@ -194,9 +194,7 @@ static void settings_tmpfile(char *dst, const char *src, char *pfx)
 
 	len = strlen(src);
 	pfx_len = strlen(pfx);
-	if (len + pfx_len >= SETTINGS_FILE_NAME_MAX) {
-		len = SETTINGS_FILE_NAME_MAX - pfx_len - 1;
-	}
+	len = MIN(len, SETTINGS_FILE_NAME_MAX - pfx_len - 1);
 	memcpy(dst, src, len);
 	memcpy(dst + len, pfx, pfx_len);
 	dst[len + pfx_len] = '\0';
@@ -460,9 +458,7 @@ static int read_handler(void *ctx, off_t off, char *buf, size_t *len)
 			return 0;
 		}
 
-		if ((off + *len) > entry_ctx->len) {
-			*len = entry_ctx->len - off;
-		}
+		*len = MIN(*len, entry_ctx->len - off);
 	}
 
 	rc = fs_seek(file, entry_ctx->seek + off, FS_SEEK_SET);
