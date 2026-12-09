@@ -205,9 +205,7 @@ static int read_handler(void *ctx, off_t off, char *buf, size_t *len)
 		return 0;
 	}
 
-	if ((off + *len) > entry_ctx->loc.fe_data_len) {
-		*len = entry_ctx->loc.fe_data_len - off;
-	}
+	*len = MIN(*len, (size_t)(entry_ctx->loc.fe_data_len - off));
 
 	return flash_area_read(entry_ctx->fap,
 			       FCB_ENTRY_FA_DATA_OFF(entry_ctx->loc) + off, buf,
@@ -404,8 +402,7 @@ int settings_backend_init(void)
 		.cf_fcb.f_magic = CONFIG_SETTINGS_FCB_MAGIC,
 		.cf_fcb.f_sectors = settings_fcb_area,
 	};
-	uint32_t cnt = sizeof(settings_fcb_area) /
-		    sizeof(settings_fcb_area[0]);
+	uint32_t cnt = ARRAY_SIZE(settings_fcb_area);
 	int rc;
 	const struct flash_area *fap;
 
