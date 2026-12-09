@@ -398,8 +398,9 @@ int settings_backend_init(void)
 {
 	static struct settings_nvs default_settings_nvs;
 	int rc;
-	uint16_t cnt = 0;
-	size_t nvs_sector_size, nvs_size = 0;
+	uint16_t cnt;
+	size_t nvs_sector_size;
+	size_t max_cnt;
 	const struct flash_area *fa;
 	struct flash_sector hw_flash_sector;
 	uint32_t sector_cnt = 1;
@@ -422,13 +423,8 @@ int settings_backend_init(void)
 		return -EDOM;
 	}
 
-	while (cnt < CONFIG_SETTINGS_NVS_SECTOR_COUNT) {
-		nvs_size += nvs_sector_size;
-		if (nvs_size > fa->fa_size) {
-			break;
-		}
-		cnt++;
-	}
+	max_cnt = fa->fa_size / nvs_sector_size;
+	cnt = MIN(max_cnt, (size_t)CONFIG_SETTINGS_NVS_SECTOR_COUNT);
 
 	/* define the nvs file system using the page_info */
 	default_settings_nvs.cf_nvs.sector_size = nvs_sector_size;
