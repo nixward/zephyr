@@ -16,6 +16,12 @@
 
 #define LL_TEST_MAX_ITEMS 64U
 
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+#define LL_TEST_CACHE_SIZE CONFIG_SETTINGS_ZMS_LL_CACHE_SIZE
+#else
+#define LL_TEST_CACHE_SIZE 0U
+#endif
+
 ZTEST(settings_functional, test_setting_storage_get)
 {
 	int rc;
@@ -132,6 +138,27 @@ static void ll_test_check_load(struct ll_test_ctx *ctx, settings_load_direct_cb 
 	}
 }
 
+static void ll_test_check_cache(uint32_t num)
+{
+#ifdef CONFIG_SETTINGS_ZMS_LL_CACHE
+	struct settings_zms *cf = ll_test_cf();
+
+	zassert_false(cf->ll_has_changed, "Linked list cache marked stale");
+	zassert_equal(cf->ll_cache_next, num, "Expected %u cached nodes, got %u", num,
+		      cf->ll_cache_next);
+#else
+	ARG_UNUSED(num);
+#endif /* CONFIG_SETTINGS_ZMS_LL_CACHE */
+}
+
+/* Number of cached nodes after a full load of a linked list holding num entries:
+ * the head and every entry but the tail, up to the cache size.
+ */
+static uint32_t ll_test_cached(uint32_t num)
+{
+	return MIN(num, LL_TEST_CACHE_SIZE);
+}
+
 static int ll_test_collect(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
 			   void *param)
 {
@@ -170,6 +197,7 @@ static void ll_test_wipe(void)
 	} while ((keys.count > 0U) && (rounds < 64U));
 
 	zassert_equal(keys.count, 0U, "Settings left after wipe");
+	ll_test_check_cache(0U);
 }
 
 static void ll_test_reset_inner(struct ll_test_ctx *inner, const char *subtree)
@@ -398,5 +426,321 @@ ZTEST(settings_functional, test_zms_recover_broken_linked_list)
 		(void)zms_delete(fs, name_ids[idx]);
 		(void)zms_delete(fs, ZMS_DATA_ID_FROM_NAME(name_ids[idx]));
 	}
+}
+
+ZTEST(settings_functional, test_zms_ll_cache_partial_and_overflow)
+{
+	const uint32_t num = (LL_TEST_CACHE_SIZE > 0U) ? (LL_TEST_CACHE_SIZE + 10U) : 15U;
+	struct ll_test_ctx ctx = {.subtree = "ll_test"};
+	bool expected[LL_TEST_MAX_ITEMS] = {false};
+	const uint32_t beyond = num - 4U;
+	const uint32_t new_first = 58U;
+	const uint32_t tail = num - 1U;
+	uint32_t remaining = num;
+	uint32_t idx;
+
+	zassert_true(num <= new_first, "Too many entries for this test");
+	ll_test_wipe();
+
+	/* Overflow the cache: only the start of the linked list is cached */
+	ll_test_save(ctx.subtree, 0U, num);
+	for (idx = 0U; idx < num; idx++) {
+		expected[idx] = true;
+	}
+	ll_test_check_cache(ll_test_cached(num));
+	ll_test_check_load(&ctx, ll_test_record, expected, LL_TEST_MAX_ITEMS);
+
+	/* Delete a cached entry in the middle, the cache shrinks in place */
+	ll_test_delete(ctx.subtree, 3U);
+	expected[3] = false;
+	remaining--;
+	ll_test_check_cache(ll_test_cached(num) - ((LL_TEST_CACHE_SIZE > 0U) ? 1U : 0U));
+	ll_test_check_load(&ctx, ll_test_record, expected, LL_TEST_MAX_ITEMS);
+	ll_test_check_cache(ll_test_cached(remaining));
+
+	/* Delete the first entry, linked from the head */
+	ll_test_delete(ctx.subtree, 0U);
+	expected[0] = false;
+	remaining--;
+	ll_test_check_load(&ctx, ll_test_record, expected, LL_TEST_MAX_ITEMS);
+	ll_test_check_cache(ll_test_cached(remaining));
+
+	/* Delete an entry beyond the cached run */
+	ll_test_delete(ctx.subtree, beyond);
+	expected[beyond] = false;
+	remaining--;
+	ll_test_check_cache(ll_test_cached(remaining));
+	ll_test_check_load(&ctx, ll_test_record, expected, LL_TEST_MAX_ITEMS);
+
+	/* Delete the tail */
+	ll_test_delete(ctx.subtree, tail);
+	expected[tail] = false;
+	remaining--;
+	ll_test_check_load(&ctx, ll_test_record, expected, LL_TEST_MAX_ITEMS);
+	ll_test_check_cache(ll_test_cached(remaining));
+
+	/* Append after the deletes */
+	ll_test_save(ctx.subtree, new_first, 2U);
+	expected[new_first] = true;
+	expected[new_first + 1U] = true;
+	remaining += 2U;
+	ll_test_check_load(&ctx, ll_test_record, expected, LL_TEST_MAX_ITEMS);
+	ll_test_check_cache(ll_test_cached(remaining));
+
+	ll_test_wipe();
+}
+
+/* Delete the entry being loaded */
+static int ll_test_delete_current(const char *key, size_t len, settings_read_cb read_cb,
+				  void *cb_arg, void *param)
+{
+	struct ll_test_ctx *ctx = param;
+	uint32_t idx = ll_test_parse(key);
+	int rc;
+
+	rc = ll_test_record(key, len, read_cb, cb_arg, param);
+	if ((rc == 0) && ((idx % ctx->step) == 0U)) {
+		ll_test_delete(ctx->subtree, idx);
+	}
+
+	return rc;
+}
+
+/* On every third entry, delete the entry loaded two steps before */
+static int ll_test_delete_behind(const char *key, size_t len, settings_read_cb read_cb,
+				 void *cb_arg, void *param)
+{
+	struct ll_test_ctx *ctx = param;
+	uint32_t idx = ll_test_parse(key);
+	int rc;
+
+	rc = ll_test_record(key, len, read_cb, cb_arg, param);
+	if ((rc == 0) && ((idx % 3U) == 2U)) {
+		ll_test_delete(ctx->subtree, idx - 2U);
+	}
+
+	return rc;
+}
+
+ZTEST(settings_functional, test_zms_ll_cache_delete_during_load)
+{
+	struct ll_test_ctx ctx = {.subtree = "ll_del", .step = 2U};
+	bool expected[LL_TEST_MAX_ITEMS] = {false};
+	const uint32_t num = 12U;
+	uint32_t idx;
+
+	/* Delete entries as they load, then delete the remaining ones */
+	ll_test_wipe();
+	ll_test_save(ctx.subtree, 0U, num);
+	for (idx = 0U; idx < num; idx++) {
+		expected[idx] = true;
+	}
+	ll_test_check_load(&ctx, ll_test_delete_current, expected, num);
+	ll_test_check_cache(ll_test_cached(num / 2U));
+
+	for (idx = 0U; idx < num; idx++) {
+		expected[idx] = ((idx % 2U) == 1U);
+	}
+	ll_test_check_load(&ctx, ll_test_record, expected, num);
+
+	ctx.step = 1U;
+	ll_test_check_load(&ctx, ll_test_delete_current, expected, num);
+	ll_test_check_cache(0U);
+	ll_test_check_load(&ctx, ll_test_record, (const bool[]){false}, 1U);
+	zassert_equal(ctx.count, 0U, "Expected no entries, got %u", ctx.count);
+
+	/* Delete entries already visited so the cache shifts under the load */
+	ll_test_wipe();
+	ll_test_save(ctx.subtree, 0U, num);
+	for (idx = 0U; idx < num; idx++) {
+		expected[idx] = true;
+	}
+	ll_test_check_load(&ctx, ll_test_delete_behind, expected, num);
+
+	for (idx = 0U; idx < num; idx++) {
+		expected[idx] = ((idx % 3U) != 0U);
+	}
+	ll_test_check_load(&ctx, ll_test_record, expected, num);
+	ll_test_check_cache(ll_test_cached(num - (num / 3U)));
+
+	ll_test_wipe();
+}
+
+ZTEST(settings_functional, test_zms_ll_cache_refill)
+{
+	const uint32_t overflow_num = (LL_TEST_CACHE_SIZE > 0U) ? (LL_TEST_CACHE_SIZE + 10U) : 16U;
+	const uint32_t short_num = (LL_TEST_CACHE_SIZE > 0U) ? (LL_TEST_CACHE_SIZE + 3U) : 11U;
+	struct ll_test_ctx ctx = {.subtree = "ll_refill"};
+	bool expected[LL_TEST_MAX_ITEMS] = {false};
+	uint32_t idx;
+
+	/* Delete 4 cached entries while still overflowing, then refill on load */
+	ll_test_wipe();
+	ll_test_save(ctx.subtree, 0U, overflow_num);
+	for (idx = 0U; idx < overflow_num; idx++) {
+		expected[idx] = !((idx < 8U) && ((idx % 2U) == 0U));
+	}
+	for (idx = 0U; idx < 4U; idx++) {
+		ll_test_delete(ctx.subtree, idx * 2U);
+	}
+	ll_test_check_cache(ll_test_cached(overflow_num) - ((LL_TEST_CACHE_SIZE > 0U) ? 4U : 0U));
+	ll_test_check_load(&ctx, ll_test_record, expected, overflow_num);
+	ll_test_check_cache(ll_test_cached(overflow_num - 4U));
+
+	/* Delete 4 cached entries so the remaining list fits in the cache up to the tail */
+	ll_test_wipe();
+	(void)memset(expected, 0, sizeof(expected));
+	ll_test_save(ctx.subtree, 0U, short_num);
+	for (idx = 0U; idx < short_num; idx++) {
+		expected[idx] = !((idx < 8U) && ((idx % 2U) == 0U));
+	}
+	for (idx = 0U; idx < 4U; idx++) {
+		ll_test_delete(ctx.subtree, idx * 2U);
+	}
+	ll_test_check_load(&ctx, ll_test_record, expected, short_num);
+	ll_test_check_cache(ll_test_cached(short_num - 4U));
+
+	/* The next save caches the previous tail */
+	ll_test_save(ctx.subtree, short_num, 1U);
+	expected[short_num] = true;
+	ll_test_check_cache(ll_test_cached(short_num - 3U));
+	ll_test_check_load(&ctx, ll_test_record, expected, short_num + 1U);
+
+	ll_test_wipe();
+}
+
+/* These names have the same hash with the default murmur3 hash function */
+static const char *const ll_test_coll_names[] = {"ll_coll/4121", "ll_coll/6064"};
+
+struct ll_test_coll_nested_ctx {
+	struct ll_test_ctx outer;
+	struct ll_test_ctx inner;
+	uint8_t outer_coll[ARRAY_SIZE(ll_test_coll_names)];
+	uint8_t inner_coll[ARRAY_SIZE(ll_test_coll_names)];
+	uint32_t inner_runs;
+};
+
+static int ll_test_coll_match_and_record(const char *key, size_t len, settings_read_cb read_cb,
+					 void *cb_arg, struct ll_test_ctx *ctx, uint8_t *coll_seen,
+					 uint32_t *coll_idx)
+{
+	uint32_t val = 0U;
+	uint32_t i;
+	ssize_t rc;
+
+	for (i = 0U; i < ARRAY_SIZE(ll_test_coll_names); i++) {
+		if (strcmp(key, &ll_test_coll_names[i][strlen("ll_coll/")]) == 0) {
+			zassert_equal(len, sizeof(val), "Unexpected length %zu for %s", len, key);
+			rc = read_cb(cb_arg, &val, sizeof(val));
+			zassert_equal(rc, (ssize_t)sizeof(val), "Failed to read %s (%zd)", key, rc);
+			coll_seen[i]++;
+			ctx->count++;
+			*coll_idx = i;
+			return 0;
+		}
+	}
+
+	*coll_idx = ARRAY_SIZE(ll_test_coll_names);
+	return ll_test_record(key, len, read_cb, cb_arg, ctx);
+}
+
+static int ll_test_coll_nested_inner_cb(const char *key, size_t len, settings_read_cb read_cb,
+					void *cb_arg, void *param)
+{
+	struct ll_test_coll_nested_ctx *cnc = param;
+	uint32_t coll_idx;
+
+	return ll_test_coll_match_and_record(key, len, read_cb, cb_arg, &cnc->inner,
+					     cnc->inner_coll, &coll_idx);
+}
+
+static int ll_test_coll_nested_outer_cb(const char *key, size_t len, settings_read_cb read_cb,
+					void *cb_arg, void *param)
+{
+	struct ll_test_coll_nested_ctx *cnc = param;
+	uint32_t coll_idx;
+	int rc;
+
+	rc = ll_test_coll_match_and_record(key, len, read_cb, cb_arg, &cnc->outer,
+					   cnc->outer_coll, &coll_idx);
+	if ((rc == 0) && (coll_idx == 1U)) {
+		rc = settings_delete(ll_test_coll_names[1]);
+		zassert_equal(rc, 0, "settings_delete failed (%d)", rc);
+		ll_test_reset_inner(&cnc->inner, cnc->outer.subtree);
+		(void)memset(cnc->inner_coll, 0, sizeof(cnc->inner_coll));
+		rc = settings_load_subtree_direct(cnc->inner.subtree, ll_test_coll_nested_inner_cb,
+						  cnc);
+		zassert_equal(rc, 0, "Nested settings_load_subtree_direct failed (%d)", rc);
+		cnc->inner_runs++;
+	}
+
+	return rc;
+}
+
+ZTEST(settings_functional, test_zms_delete_highest_collision)
+{
+	struct ll_test_coll_nested_ctx cnc = {
+		.outer = {.subtree = "ll_coll"},
+	};
+	struct settings_zms *cf = ll_test_cf();
+	const uint32_t extra = 4U;
+	uint32_t val = 0U;
+	uint32_t idx;
+	int rc;
+
+	settings_subsys_init();
+	if ((ll_test_name_id(ll_test_coll_names[0]) & ZMS_HASH_MASK) !=
+	    (ll_test_name_id(ll_test_coll_names[1]) & ZMS_HASH_MASK)) {
+		ztest_test_skip();
+	}
+
+	ll_test_wipe();
+	for (idx = 0U; idx < ARRAY_SIZE(ll_test_coll_names); idx++) {
+		rc = settings_save_one(ll_test_coll_names[idx], &val, sizeof(val));
+		zassert_equal(rc, 0, "settings_save_one failed (%d)", rc);
+	}
+	zassert_true(cf->hash_collision_num >= 1U, "Hash collision not detected");
+
+	/* Deleting the highest-collision entry recomputes hash_collision_num on next load */
+	rc = settings_delete(ll_test_coll_names[1]);
+	zassert_equal(rc, 0, "settings_delete failed (%d)", rc);
+	ll_test_reset_inner(&cnc.inner, cnc.outer.subtree);
+	(void)memset(cnc.inner_coll, 0, sizeof(cnc.inner_coll));
+	rc = settings_load_subtree_direct(cnc.outer.subtree, ll_test_coll_nested_inner_cb, &cnc);
+	zassert_equal(rc, 0, "settings_load_subtree_direct failed (%d)", rc);
+	zassert_equal(cnc.inner_coll[0], 1U, "First collision entry not loaded");
+	zassert_equal(cnc.inner_coll[1], 0U, "Deleted collision entry still loaded");
+	if (IS_ENABLED(CONFIG_SETTINGS_ZMS_LL_CACHE)) {
+		zassert_equal(cf->hash_collision_num, 0U, "hash_collision_num not recomputed");
+	}
+
+	/* Re-add collision entry, prime cache, then delete it before a nested load */
+	rc = settings_save_one(ll_test_coll_names[1], &val, sizeof(val));
+	zassert_equal(rc, 0, "settings_save_one failed (%d)", rc);
+	ll_test_save(cnc.outer.subtree, 0U, extra);
+
+	ll_test_reset_inner(&cnc.inner, cnc.outer.subtree);
+	(void)memset(cnc.inner_coll, 0, sizeof(cnc.inner_coll));
+	rc = settings_load_subtree_direct(cnc.outer.subtree, ll_test_coll_nested_inner_cb, &cnc);
+	zassert_equal(rc, 0, "settings_load_subtree_direct failed (%d)", rc);
+
+	rc = settings_load_subtree_direct(cnc.outer.subtree, ll_test_coll_nested_outer_cb, &cnc);
+	zassert_equal(rc, 0, "settings_load_subtree_direct failed (%d)", rc);
+	zassert_equal(cnc.inner_runs, 1U, "Expected 1 nested load, got %u", cnc.inner_runs);
+	zassert_equal(cnc.outer_coll[0], 1U, "First collision entry seen %u times in outer load",
+		      cnc.outer_coll[0]);
+	zassert_equal(cnc.outer_coll[1], 1U, "Second collision entry seen %u times in outer load",
+		      cnc.outer_coll[1]);
+	zassert_equal(cnc.inner_coll[0], 1U, "First collision entry seen %u times in nested load",
+		      cnc.inner_coll[0]);
+	zassert_equal(cnc.inner_coll[1], 0U, "Deleted collision entry seen in nested load");
+	for (idx = 0U; idx < extra; idx++) {
+		zassert_equal(cnc.outer.seen[idx], 1U, "Entry %u seen %u times in outer load",
+			      idx, cnc.outer.seen[idx]);
+		zassert_equal(cnc.inner.seen[idx], 1U, "Entry %u seen %u times in nested load",
+			      idx, cnc.inner.seen[idx]);
+	}
+
+	ll_test_wipe();
 }
 ZTEST_SUITE(settings_functional, NULL, NULL, NULL, NULL, NULL);
