@@ -239,6 +239,7 @@ config SETTINGS_ZMS_SECTOR_COUNT
 config SETTINGS_ZMS_MAX_COLLISIONS_BITS
 	int "number of bits reserved to handle collisions between hash numbers"
 	default 4
+	range 0 28
 	depends on SETTINGS_ZMS
 	help
 	  The maximum number of hash collisions needs to be well sized depending
