@@ -27,8 +27,6 @@ sys_slist_t settings_handlers;
 static K_MUTEX_DEFINE(settings_lock);
 #endif
 
-void settings_store_init(void);
-
 void settings_init(void)
 {
 #if defined(CONFIG_SETTINGS_DYNAMIC_HANDLERS)

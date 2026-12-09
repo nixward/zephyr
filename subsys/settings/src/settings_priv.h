@@ -117,6 +117,15 @@ void settings_lock_take(void);
 /** Releases the settings mutex lock (if multithreading is enabled) */
 void settings_lock_release(void);
 
+/** Initializes the settings handler and storage lists */
+void settings_init(void);
+
+/** Initializes the settings storage source list */
+void settings_store_init(void);
+
+/** Initializes and registers the storage backend selected in Kconfig */
+int settings_backend_init(void);
+
 #ifdef __cplusplus
 }
 #endif
