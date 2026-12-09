@@ -660,9 +660,8 @@ static int settings_zms_get_last_hash_ids(struct settings_zms *cf)
 		}
 #endif
 		/* increment hash collision number if necessary */
-		if (ZMS_COLLISION_NUM(ll_last_hash_id) > cf->hash_collision_num) {
-			cf->hash_collision_num = ZMS_COLLISION_NUM(ll_last_hash_id);
-		}
+		cf->hash_collision_num =
+			MAX(cf->hash_collision_num, ZMS_COLLISION_NUM(ll_last_hash_id));
 		cf->last_hash_id = ll_last_hash_id;
 		cf->second_to_last_hash_id = settings_element.previous_hash;
 		ll_last_hash_id = settings_element.next_hash;
@@ -684,11 +683,11 @@ static int settings_zms_backend_init(struct settings_zms *cf)
 		return -ENODEV;
 	}
 
-#ifdef CONFIG_SETTINGS_ZMS_FORCE_MOUNT
-	rc = zms_mount_force(&cf->cf_zms);
-#else
-	rc = zms_mount(&cf->cf_zms);
-#endif
+	if (IS_ENABLED(CONFIG_SETTINGS_ZMS_FORCE_MOUNT)) {
+		rc = zms_mount_force(&cf->cf_zms);
+	} else {
+		rc = zms_mount(&cf->cf_zms);
+	}
 	if (rc) {
 		return rc;
 	}
@@ -727,18 +726,9 @@ int settings_backend_init(void)
 		return -EDOM;
 	}
 
-#if defined(CONFIG_SETTINGS_ZMS_CUSTOM_SECTOR_COUNT)
-	size_t zms_size = 0;
-
-	while (cnt < CONFIG_SETTINGS_ZMS_SECTOR_COUNT) {
-		zms_size += zms_sector_size;
-		if (zms_size > fa->fa_size) {
-			break;
-		}
-		cnt++;
-	}
-#else
 	cnt = fa->fa_size / zms_sector_size;
+#if defined(CONFIG_SETTINGS_ZMS_CUSTOM_SECTOR_COUNT)
+	cnt = MIN(cnt, (uint32_t)CONFIG_SETTINGS_ZMS_SECTOR_COUNT);
 #endif
 	/* initialize the zms file system structure using the page_info */
 	default_settings_zms.cf_zms.sector_size = zms_sector_size;

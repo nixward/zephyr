@@ -62,14 +62,14 @@ extern "C" {
 #define ZMS_MAX_COLLISIONS  (BIT(CONFIG_SETTINGS_ZMS_MAX_COLLISIONS_BITS) - 1)
 
 /* some useful macros */
-#define ZMS_NAME_ID_FROM_LL_NODE(x) (x & ~BIT(0))
-#define ZMS_LL_NODE_FROM_NAME_ID(x) (x | BIT(0))
+#define ZMS_NAME_ID_FROM_LL_NODE(x) ((x) & ~BIT(0))
+#define ZMS_LL_NODE_FROM_NAME_ID(x) ((x) | BIT(0))
 #define ZMS_UPDATE_COLLISION_NUM(x, y)                                                             \
-	((x & ~ZMS_COLLISIONS_MASK) | ((y << 1) & ZMS_COLLISIONS_MASK))
-#define ZMS_COLLISION_NUM(x)     ((x & ZMS_COLLISIONS_MASK) >> 1)
-#define ZMS_NAME_ID_FROM_HASH(x) ((x & ZMS_HASH_TOTAL_MASK) | BIT(31))
+	(((x) & ~ZMS_COLLISIONS_MASK) | (((y) << 1) & ZMS_COLLISIONS_MASK))
+#define ZMS_COLLISION_NUM(x)     (((x) & ZMS_COLLISIONS_MASK) >> 1)
+#define ZMS_NAME_ID_FROM_HASH(x) (((x) & ZMS_HASH_TOTAL_MASK) | BIT(31))
 #define ZMS_DATA_ID_FROM_HASH(x) (ZMS_NAME_ID_FROM_HASH(x) + ZMS_DATA_ID_OFFSET)
-#define ZMS_DATA_ID_FROM_NAME(x) (x + ZMS_DATA_ID_OFFSET)
+#define ZMS_DATA_ID_FROM_NAME(x) ((x) + ZMS_DATA_ID_OFFSET)
 #define ZMS_DATA_ID_FROM_LL_NODE(x) (ZMS_NAME_ID_FROM_LL_NODE(x) + ZMS_DATA_ID_OFFSET)
 
 struct settings_hash_linked_list {
