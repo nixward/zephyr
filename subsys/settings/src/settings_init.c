@@ -18,10 +18,6 @@
 
 bool settings_subsys_initialized;
 
-void settings_init(void);
-
-int settings_backend_init(void);
-
 int settings_subsys_init(void)
 {
 

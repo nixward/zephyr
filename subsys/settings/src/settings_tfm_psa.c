@@ -14,6 +14,7 @@
 /* TF-M config file containing ITS_MAX_ASSET_SIZE */
 #include <config_base.h>
 
+#include "settings_priv.h"
 #include "settings_tfm_psa_priv.h"
 
 LOG_MODULE_DECLARE(settings, CONFIG_SETTINGS_LOG_LEVEL);
