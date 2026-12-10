@@ -3,34 +3,35 @@
 
 mainmenu "Settings backend benchmark"
 
-config SETTINGS_BENCH_ENTRIES
+config TEST_SETTINGS_BENCH_ENTRIES
 	int "Number of named entries kept in settings"
 	default 64
 	range 1 1024
 	help
 	  The benchmark stores this many entries before timing, then adds,
-	  deletes and reads entries while never holding more than this many.
+	  updates, deletes, reads, and scans entries while never holding more
+	  than this many.
 
-choice SETTINGS_BENCH_WARMUP
+choice TEST_SETTINGS_BENCH_WARMUP
 	prompt "Store state before timing"
-	default SETTINGS_BENCH_WARMUP_STEADY
+	default TEST_SETTINGS_BENCH_WARMUP_STEADY
 
-config SETTINGS_BENCH_WARMUP_STEADY
+config TEST_SETTINGS_BENCH_WARMUP_STEADY
 	bool "Steady-state store right after closed-sector GC"
 	help
 	  Run mixed warm-up operations until at least two closed-sector
 	  garbage collections have completed on ZMS or NVS, or
-	  4 * SETTINGS_BENCH_ENTRIES writes on other backends.
+	  4 * TEST_SETTINGS_BENCH_ENTRIES writes on other backends.
 
-config SETTINGS_BENCH_WARMUP_FRESH
+config TEST_SETTINGS_BENCH_WARMUP_FRESH
 	bool "Fresh store holding only the initial entries"
 	help
-	  Populate SETTINGS_BENCH_ENTRIES entries on a fresh store and
+	  Populate TEST_SETTINGS_BENCH_ENTRIES entries on a fresh store and
 	  start timing immediately.
 
 endchoice
 
-config SETTINGS_BENCH_VALUE_SIZE
+config TEST_SETTINGS_BENCH_VALUE_SIZE
 	int "Size of each value, in bytes"
 	default 16
 	range 1 256
@@ -38,15 +39,15 @@ config SETTINGS_BENCH_VALUE_SIZE
 	  Size of each stored value in bytes. The default of 16 bytes exceeds
 	  ZMS inline ATE storage so value writes exercise the data section.
 
-config SETTINGS_BENCH_OPS
+config TEST_SETTINGS_BENCH_OPS
 	int "Number of timed operations"
 	default 300
 	range 10 2000
 	help
-	  Number of timed add, update, delete, and read operations executed
-	  after the warm-up phase.
+	  Number of timed add, update, delete, read, and subtree scan operations
+	  executed after the warm-up phase.
 
-config SETTINGS_BENCH_SEED
+config TEST_SETTINGS_BENCH_SEED
 	hex "Seed of the pseudo-random names, values and operations"
 	default 0x5eed1234
 	range 0x1 0xffffffff
@@ -54,7 +55,7 @@ config SETTINGS_BENCH_SEED
 	  Non-zero 32-bit PRNG seed so that the key, value, and operation
 	  sequence is reproducible across runs and backends.
 
-config SETTINGS_BENCH_VERBOSE
+config TEST_SETTINGS_BENCH_VERBOSE
 	bool "Print per-operation CSV lines"
 	help
 	  Print CSV_HEADER and one CSV line (seq,op,entries,ns,gc) per timed

@@ -12,6 +12,7 @@ common:
            dt_label_compat_enabled("storage_partition", "zephyr,mapped-partition"))
   integration_platforms:
     - native_sim
+    - mps2/an385
   timeout: 120
   harness: console
   harness_config:
@@ -21,12 +22,20 @@ common:
         - "SUMMARY,(?P<metric>[a-z_]+),count=(?P<count>[0-9]+),min_ns=(?P<min_ns>[0-9]+),\
           p50_ns=(?P<p50_ns>[0-9]+),p95_ns=(?P<p95_ns>[0-9]+),max_ns=(?P<max_ns>[0-9]+),\
           mean_ns=(?P<mean_ns>[0-9]+)"
+        - "(?P<metric>FLASH_IO),read_calls=(?P<read_calls>[0-9]+),\
+          bytes_read=(?P<bytes_read>[0-9]+),write_calls=(?P<write_calls>[0-9]+),\
+          bytes_written=(?P<bytes_written>[0-9]+),erase_calls=(?P<erase_calls>[0-9]+)"
+        - "(?P<metric>GC),switches=(?P<switches>[0-9]+),gc=(?P<gc>[0-9]+)"
     regex:
       - "PROJECT EXECUTION SUCCESSFUL"
 tests:
   benchmark.settings.zms:
+    tags:
+      - zms
     extra_conf_files:
       - overlay-zms.conf
   benchmark.settings.nvs:
+    tags:
+      - nvs
     extra_conf_files:
       - overlay-nvs.conf

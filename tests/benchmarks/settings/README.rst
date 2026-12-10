@@ -15,24 +15,26 @@ this benchmark runs a stateful, interleaved trace on a shared store.
 Quick start
 ***********
 
-Run both cached backend scenarios on ``native_sim`` and inspect the recorded ``SUMMARY`` metrics:
+Run both cached backend scenarios on ``native_sim`` and inspect the recorded ``SUMMARY``,
+``FLASH_IO``, and ``GC`` metrics:
 
 .. code-block:: console
 
    west twister -p native_sim -T tests/benchmarks/settings
    cat twister-out/*/*/tests/benchmarks/settings/*/recording.csv
 
-On a hardware board:
+On a hardware board (slow NOR flash or uncached ``STEADY`` runs may need ``--timeout-multiplier 2``
+or ``3``):
 
 .. code-block:: console
 
    west twister -p nrf52840dk/nrf52840 -T tests/benchmarks/settings \
-      --device-testing --device-serial /dev/ttyACM0
+      --device-testing --device-serial /dev/ttyACM0 --timeout-multiplier 2
 
-``native_sim`` uses the host wall clock and ``flash_simulator`` has no flash erase or program
-latency unless ``CONFIG_FLASH_SIMULATOR_SIMULATE_TIMING=y`` is set, so ``native_sim`` timing only
-reflects host-CPU software overhead. Use the ``FLASH_IO`` line on ``native_sim`` for deterministic,
-hardware-independent comparisons of flash read/write calls, bytes transferred, and erase counts.
+``native_sim`` uses the host wall clock and ``flash_simulator`` has no hardware flash erase or
+program latency, so ``native_sim`` timing reflects host-CPU software overhead only. Use the
+``FLASH_IO`` line on ``native_sim`` for deterministic, hardware-independent comparisons of flash
+read/write calls, bytes transferred, and erase counts, and run on flash hardware for real latency.
 
 Common overrides (append to ``west twister``):
 
@@ -43,19 +45,27 @@ Common overrides (append to ``west twister``):
    -s benchmark.settings.nvs -x CONFIG_NVS_LOOKUP_CACHE=n -x CONFIG_SETTINGS_NVS_NAME_CACHE=n
 
    # Fresh factory-new baseline / per-operation CSV trace
-   -x CONFIG_SETTINGS_BENCH_WARMUP_FRESH=y
-   -x CONFIG_SETTINGS_BENCH_VERBOSE=y
+   -x CONFIG_TEST_SETTINGS_BENCH_WARMUP_FRESH=y
+   -x CONFIG_TEST_SETTINGS_BENCH_VERBOSE=y
+
+Disabling cache booleans via ``-x`` on top of ``overlay-zms.conf`` or ``overlay-nvs.conf`` leaves
+the overlay's ``*_CACHE_SIZE`` and ``CONFIG_ZMS_LOOKUP_CACHE_FOR_SETTINGS=y`` settings active,
+producing harmless Kconfig unmet-dependency warnings (avoid ``-W`` / ``--warnings-as-errors``, or
+use a custom overlay instead).
 
 To build directly, ``prj.conf`` defaults to uncached ZMS; pass an overlay for cached runs:
 
 .. code-block:: console
 
    west build -b nrf52840dk/nrf52840 tests/benchmarks/settings -- \
-      -DEXTRA_CONF_FILE=overlay-nvs.conf -DCONFIG_SETTINGS_BENCH_ENTRIES=128
+      -DEXTRA_CONF_FILE=overlay-nvs.conf -DCONFIG_TEST_SETTINGS_BENCH_ENTRIES=128
 
 Other settings backends such as ``CONFIG_SETTINGS_FCB`` or ``CONFIG_SETTINGS_FILE`` can also be
-built via ``-DEXTRA_CONF_FILE=...``; for non-ZMS/NVS backends, ``sectors`` and ``sector_size`` are
-reported as ``0`` and ``STEADY`` warm-up runs ``4 * CONFIG_SETTINGS_BENCH_ENTRIES`` mixed writes.
+built via ``-DEXTRA_CONF_FILE=...`` with ``CONFIG_ZMS=n`` (since ``prj.conf`` enables ZMS). For
+non-ZMS/NVS backends, ``sectors`` and ``sector_size`` are reported as ``0`` and ``STEADY`` warm-up
+runs ``4 * CONFIG_TEST_SETTINGS_BENCH_ENTRIES`` mixed writes. ``CONFIG_SETTINGS_FILE`` also
+requires a mounted filesystem (for example via fstab automount) and is not wiped by
+``erase_storage()``, so clear the settings file between runs.
 
 Configuration
 *************
@@ -72,24 +82,24 @@ Both overlays pin the backend to 8 sectors and match cache *slot counts* (512 lo
    * - Option
      - Default
      - Meaning
-   * - ``CONFIG_SETTINGS_BENCH_ENTRIES``
+   * - ``CONFIG_TEST_SETTINGS_BENCH_ENTRIES``
      - 64
      - Number of named entries kept in settings.
-   * - ``CONFIG_SETTINGS_BENCH_WARMUP_STEADY`` / ``_FRESH``
+   * - ``CONFIG_TEST_SETTINGS_BENCH_WARMUP_STEADY`` / ``_FRESH``
      - ``STEADY``
      - Store state before timing: ``STEADY`` (mixed warm-up until at least two closed-sector GCs
-       complete on ZMS/NVS, or ``4 * CONFIG_SETTINGS_BENCH_ENTRIES`` writes on other backends) or
-       ``FRESH`` (initial entries only on an erased store).
-   * - ``CONFIG_SETTINGS_BENCH_VALUE_SIZE``
+       complete on ZMS/NVS, or ``4 * CONFIG_TEST_SETTINGS_BENCH_ENTRIES`` writes on other
+       backends) or ``FRESH`` (initial entries only on an erased store).
+   * - ``CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE``
      - 16
      - Value size in bytes.
-   * - ``CONFIG_SETTINGS_BENCH_OPS``
+   * - ``CONFIG_TEST_SETTINGS_BENCH_OPS``
      - 300
      - Number of timed operations.
-   * - ``CONFIG_SETTINGS_BENCH_SEED``
+   * - ``CONFIG_TEST_SETTINGS_BENCH_SEED``
      - 0x5eed1234
      - PRNG seed for reproducible keys, values, and operations.
-   * - ``CONFIG_SETTINGS_BENCH_VERBOSE``
+   * - ``CONFIG_TEST_SETTINGS_BENCH_VERBOSE``
      - n
      - Print ``CSV_HEADER`` and one ``CSV`` line (``seq,op,entries,ns,gc``) per timed operation.
 
@@ -117,8 +127,10 @@ Test intent
     in the subtree (excluding sector switches and GC).
   * ``switch_op`` / ``gc_op``: Total duration of operations that triggered a clean sector switch or
     closed-sector live-entry migration plus erase. Metrics with ``count=0`` are omitted.
-  * ``load_all``: Full ``settings_load()`` on the populated store with warm caches (does not include
-    cold mount/cache-rebuild time in ``settings_subsys_init()``).
+  * ``load_all``: Full ``settings_load()`` on the populated store. An untimed ``settings_load()``
+    runs immediately beforehand so backend caches (such as ZMS ``ll_cache``) are warm consistently
+    regardless of the preceding random operations. Cold mount and cache-rebuild time in
+    ``settings_subsys_init()`` is not included.
   * ``FLASH_IO`` (when ``CONFIG_FLASH_SIMULATOR_STATS=y``): Deterministic flash read/write/erase
     counts and byte totals across the combined 5-operation timed loop.
 
@@ -130,7 +142,7 @@ Times are in nanoseconds (per-operation samples saturate at ``UINT32_MAX`` ns, ~
 * ``CONFIG``: board, backend, configuration, ``lookup_cache_size``, ``settings_cache_size``,
   ``cache_bytes``, and geometry.
 * ``MEASURE_START``: warm-up writes, sector switches, and garbage collections.
-* ``CSV_HEADER`` / ``CSV`` (when ``CONFIG_SETTINGS_BENCH_VERBOSE=y``):
+* ``CSV_HEADER`` / ``CSV`` (when ``CONFIG_TEST_SETTINGS_BENCH_VERBOSE=y``):
   ``seq,op,entries,ns,gc`` where ``gc`` is 1 on a clean switch or 2 on a closed-sector collection.
 * ``FLASH_IO`` (when ``CONFIG_FLASH_SIMULATOR_STATS=y``): ``read_calls``, ``bytes_read``,
   ``write_calls``, ``bytes_written``, and ``erase_calls`` during the timed loop.
@@ -148,7 +160,16 @@ Reading the results
 
 * Compare ``p50_ns`` and ``p95_ns`` alongside ``FLASH_IO`` counters on ``native_sim`` (and
   ``gc_op`` count/latency on flash hardware) to evaluate both typical speed and write amplification.
-* Vary ``CONFIG_SETTINGS_BENCH_SEED`` to verify results are not tied to one key hash distribution.
+* Overlays match cache slot counts (5120 B ZMS vs. 2560 B NVS). To compare at equal cache RAM,
+  set ``CONFIG_NVS_LOOKUP_CACHE_SIZE=1024`` and ``CONFIG_SETTINGS_NVS_NAME_CACHE_SIZE=256`` (or
+  halve the ZMS cache sizes).
+* Account for backend-specific workload interactions: ``settings_nvs`` does not implement
+  ``csi_load_one``, so ``read`` falls back to ``settings_nvs_load()`` (a full scan that also
+  refreshes ``name_cache``; write-heavy workloads without reads or scans can overflow
+  ``name_cache``). On ZMS, every ``delete`` marks ``ll_cache`` dirty, so ``scan`` includes
+  linked-list cache rebuilds after deletions.
+* Vary ``CONFIG_TEST_SETTINGS_BENCH_SEED`` to verify results are not tied to one key hash
+  distribution.
 
 Sample output
 *************
@@ -160,12 +181,12 @@ Sample output
    CONFIG,board=native_sim/native/64,backend=zms,entries=64,value_size=16,warmup=steady,ops=300,seed=0x5eed1234,lookup_cache_size=512,settings_cache_size=128,cache_bytes=5120,sectors=8,sector_size=4096
    MEASURE_START,warm_up_writes=423,switches=8,gc=2
    FLASH_IO,read_calls=723167,bytes_read=11582554,write_calls=1053,bytes_written=17106,erase_calls=4
-   SUMMARY,add,count=73,min_ns=1352,p50_ns=9137,p95_ns=13785,max_ns=15449,mean_ns=7742
-   SUMMARY,update,count=79,min_ns=811,p50_ns=872,p95_ns=9488,max_ns=11652,mean_ns=2324
-   SUMMARY,delete,count=77,min_ns=2084,p50_ns=3426,p95_ns=14387,max_ns=17613,mean_ns=5390
-   SUMMARY,read,count=51,min_ns=901,p50_ns=932,p95_ns=19988,max_ns=24336,mean_ns=3688
-   SUMMARY,scan,count=16,min_ns=231634,p50_ns=285043,p95_ns=313737,max_ns=313737,mean_ns=280327
-   SUMMARY,gc_op,count=4,min_ns=525013,p50_ns=597389,p95_ns=632443,max_ns=632443,mean_ns=590653
+   SUMMARY,add,count=73,min_ns=1343,p50_ns=8937,p95_ns=13155,max_ns=13445,mean_ns=7575
+   SUMMARY,update,count=79,min_ns=791,p50_ns=872,p95_ns=9368,max_ns=11421,mean_ns=2260
+   SUMMARY,delete,count=77,min_ns=2044,p50_ns=3436,p95_ns=14277,max_ns=17482,mean_ns=5397
+   SUMMARY,read,count=51,min_ns=871,p50_ns=902,p95_ns=19717,max_ns=24025,mean_ns=3625
+   SUMMARY,scan,count=16,min_ns=230822,p50_ns=283080,p95_ns=310862,max_ns=310862,mean_ns=280100
+   SUMMARY,gc_op,count=4,min_ns=519673,p50_ns=585687,p95_ns=624449,max_ns=624449,mean_ns=587357
    GC,switches=12,gc=6
-   SUMMARY,load_all,count=1,min_ns=258304,p50_ns=258304,p95_ns=258304,max_ns=258304,mean_ns=258304
+   SUMMARY,load_all,count=1,min_ns=193272,p50_ns=193272,p95_ns=193272,max_ns=193272,mean_ns=193272
    PROJECT EXECUTION SUCCESSFUL

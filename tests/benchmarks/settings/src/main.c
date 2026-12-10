@@ -4,11 +4,12 @@
  *
  * Settings backend benchmark.
  *
- * Stores CONFIG_SETTINGS_BENCH_ENTRIES named entries under "bench/item/<rand32>",
+ * Stores CONFIG_TEST_SETTINGS_BENCH_ENTRIES named entries under "bench/item/<rand32>",
  * then times a pseudo-random sequence of adds, updates, deletes, reads and subtree
  * scans, and prints the percentiles per operation, the duration of operations that
  * triggered sector switches or garbage collection, and the time of a full
- * settings_load(). The sequence only depends on CONFIG_SETTINGS_BENCH_SEED.
+ * settings_load(). The timed operation mix and newly added keys only depend
+ * on CONFIG_TEST_SETTINGS_BENCH_SEED.
  */
 
 #include <errno.h>
@@ -51,6 +52,8 @@
 #include "posix_board_if.h"
 #elif defined(CONFIG_ARCH_POSIX)
 #error "This benchmark requires native_sim on ARCH_POSIX"
+#elif !defined(CONFIG_TIMING_FUNCTIONS)
+#error "This benchmark requires CONFIG_TIMING_FUNCTIONS on non-native_sim boards"
 #else
 #include <zephyr/timing/timing.h>
 #endif
@@ -62,9 +65,11 @@
 typedef struct zms_fs storage_fs_t;
 
 #if defined(CONFIG_ZMS_LOOKUP_CACHE) && !defined(CONFIG_ZMS_LOOKUP_CACHE_MANUAL)
-#define LOOKUP_CACHE_SIZE CONFIG_ZMS_LOOKUP_CACHE_SIZE
+#define LOOKUP_CACHE_SIZE  CONFIG_ZMS_LOOKUP_CACHE_SIZE
+#define LOOKUP_CACHE_BYTES SIZEOF_FIELD(struct zms_fs, lookup_cache)
 #else
-#define LOOKUP_CACHE_SIZE 0
+#define LOOKUP_CACHE_SIZE  0
+#define LOOKUP_CACHE_BYTES ((size_t)0U)
 #endif
 
 #if defined(CONFIG_SETTINGS_ZMS_LL_CACHE)
@@ -73,9 +78,8 @@ typedef struct zms_fs storage_fs_t;
 #define SETTINGS_CACHE_SIZE 0
 #endif
 
-#define CACHE_BYTES                                                                                \
-	(((size_t)LOOKUP_CACHE_SIZE * sizeof(uint64_t)) +                                          \
-	 ((size_t)SETTINGS_CACHE_SIZE * 2U * sizeof(uint32_t)))
+/* Matches struct settings_hash_linked_list in settings_zms.h (2 x uint32_t) */
+#define CACHE_BYTES (LOOKUP_CACHE_BYTES + ((size_t)SETTINGS_CACHE_SIZE * 2U * sizeof(uint32_t)))
 #elif defined(CONFIG_SETTINGS_NVS)
 #define BACKEND_NAME "nvs"
 /* Address bits above the offset in an NVS address (ADDR_SECT_SHIFT in nvs_priv.h) */
@@ -83,9 +87,11 @@ typedef struct zms_fs storage_fs_t;
 typedef struct nvs_fs storage_fs_t;
 
 #if defined(CONFIG_NVS_LOOKUP_CACHE)
-#define LOOKUP_CACHE_SIZE CONFIG_NVS_LOOKUP_CACHE_SIZE
+#define LOOKUP_CACHE_SIZE  CONFIG_NVS_LOOKUP_CACHE_SIZE
+#define LOOKUP_CACHE_BYTES SIZEOF_FIELD(struct nvs_fs, lookup_cache)
 #else
-#define LOOKUP_CACHE_SIZE 0
+#define LOOKUP_CACHE_SIZE  0
+#define LOOKUP_CACHE_BYTES ((size_t)0U)
 #endif
 
 #if defined(CONFIG_SETTINGS_NVS_NAME_CACHE)
@@ -94,9 +100,8 @@ typedef struct nvs_fs storage_fs_t;
 #define SETTINGS_CACHE_SIZE 0
 #endif
 
-#define CACHE_BYTES                                                                                \
-	(((size_t)LOOKUP_CACHE_SIZE * sizeof(uint32_t)) +                                          \
-	 ((size_t)SETTINGS_CACHE_SIZE * 2U * sizeof(uint16_t)))
+/* Matches struct settings_nvs.cache entries in settings_nvs.h (2 x uint16_t) */
+#define CACHE_BYTES (LOOKUP_CACHE_BYTES + ((size_t)SETTINGS_CACHE_SIZE * 2U * sizeof(uint16_t)))
 #else
 typedef void storage_fs_t;
 #define LOOKUP_CACHE_SIZE   0
@@ -111,7 +116,7 @@ typedef void storage_fs_t;
 #endif
 #endif /* CONFIG_SETTINGS_ZMS */
 
-#if defined(CONFIG_SETTINGS_BENCH_WARMUP_FRESH)
+#if defined(CONFIG_TEST_SETTINGS_BENCH_WARMUP_FRESH)
 #define WARMUP_NAME "fresh"
 #else
 #define WARMUP_NAME "steady"
@@ -166,13 +171,13 @@ struct flash_io_stats {
 #endif
 
 /* Entries currently stored, in insertion order */
-static struct entry entries[CONFIG_SETTINGS_BENCH_ENTRIES];
+static struct entry entries[CONFIG_TEST_SETTINGS_BENCH_ENTRIES];
 static size_t entry_count;
 
 /* One sample per timed operation */
-static uint32_t samples[CONFIG_SETTINGS_BENCH_OPS];
-static uint8_t op_samples[CONFIG_SETTINGS_BENCH_OPS];
-static uint8_t gc_samples[CONFIG_SETTINGS_BENCH_OPS];
+static uint32_t samples[CONFIG_TEST_SETTINGS_BENCH_OPS];
+static uint8_t op_samples[CONFIG_TEST_SETTINGS_BENCH_OPS];
+static uint8_t gc_samples[CONFIG_TEST_SETTINGS_BENCH_OPS];
 
 static const char *const op_names[OP_COUNT] = {"add", "update", "delete", "read", "scan"};
 
@@ -195,7 +200,7 @@ static perf_ts_t perf_now(void)
 
 static uint64_t perf_elapsed_ns(perf_ts_t start, perf_ts_t end)
 {
-	return end - start;
+	return (end > start) ? (end - start) : 0U;
 }
 
 static void perf_init(void)
@@ -241,7 +246,7 @@ static uint32_t xorshift32(uint32_t *state)
 
 static uint32_t prng_next(void)
 {
-	static uint32_t state = CONFIG_SETTINGS_BENCH_SEED;
+	static uint32_t state = CONFIG_TEST_SETTINGS_BENCH_SEED;
 
 	return xorshift32(&state);
 }
@@ -259,7 +264,7 @@ static void make_value(uint8_t *value, const struct entry *entry)
 		state = 1U;
 	}
 
-	for (size_t i = 0U; i < CONFIG_SETTINGS_BENCH_VALUE_SIZE; i++) {
+	for (size_t i = 0U; i < CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE; i++) {
 		value[i] = (uint8_t)xorshift32(&state);
 	}
 }
@@ -284,7 +289,7 @@ static void remove_entry(size_t index)
 
 static int op_add(uint32_t *ns)
 {
-	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	uint8_t value[CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE];
 	struct entry *entry = &entries[entry_count];
 	char name[NAME_LEN];
 	perf_ts_t start;
@@ -313,7 +318,7 @@ static int op_add(uint32_t *ns)
 /* Overwrites an existing entry with a new value for the same name */
 static int op_update(size_t index, uint32_t *ns)
 {
-	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	uint8_t value[CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE];
 	struct entry next = entries[index];
 	char name[NAME_LEN];
 	perf_ts_t start;
@@ -346,7 +351,6 @@ static int op_delete(size_t index, uint32_t *ns)
 	rc = settings_delete(name);
 	*ns = perf_ns(start);
 	if (rc != 0) {
-		printk("ERR,delete index %zu failed %d\n", index, rc);
 		return rc;
 	}
 
@@ -357,8 +361,8 @@ static int op_delete(size_t index, uint32_t *ns)
 
 static int op_read(size_t index, uint32_t *ns)
 {
-	uint8_t expected[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
-	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	uint8_t expected[CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE];
+	uint8_t value[CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE];
 	char name[NAME_LEN];
 	perf_ts_t start;
 	ssize_t len;
@@ -368,7 +372,6 @@ static int op_read(size_t index, uint32_t *ns)
 	len = settings_load_one(name, value, sizeof(value));
 	*ns = perf_ns(start);
 	if (len < 0) {
-		printk("ERR,read index %zu failed %zd\n", index, len);
 		return (int)len;
 	}
 
@@ -386,10 +389,9 @@ static int op_read(size_t index, uint32_t *ns)
 	return 0;
 }
 
-static int scan_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
-		   void *param)
+static int scan_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg, void *param)
 {
-	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	uint8_t value[CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE];
 	struct scan_ctx *ctx = param;
 	ssize_t rc;
 
@@ -424,7 +426,6 @@ static int op_scan(uint32_t *ns)
 		rc = ctx.status;
 	}
 	if (rc != 0) {
-		printk("ERR,scan failed %d\n", rc);
 		return rc;
 	}
 
@@ -482,7 +483,7 @@ static enum bench_gc gc_track(struct gc_tracker *gc, const storage_fs_t *fs)
 
 static int bench_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
-	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	uint8_t value[CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE];
 	ssize_t rc;
 
 	ARG_UNUSED(name);
@@ -539,11 +540,19 @@ static int run_settings_load(uint64_t *ns_out)
 	return 0;
 }
 
-/* Times a full settings_load() on the populated store */
+/* Warms caches and times a full settings_load() on the populated store */
 static int time_settings_load(void)
 {
 	uint64_t ns = 0U;
 	int rc;
+
+	/* Refresh backend caches (e.g. ZMS ll_cache after deletes) so load_all
+	 * measures a deterministic warm-cache load independent of the PRNG tail.
+	 */
+	rc = run_settings_load(NULL);
+	if (rc != 0) {
+		return rc;
+	}
 
 	rc = run_settings_load(&ns);
 	if (rc != 0) {
@@ -559,7 +568,7 @@ static int time_settings_load(void)
 
 static bool warmup_done(const struct gc_tracker *gc, uint32_t writes)
 {
-	if (IS_ENABLED(CONFIG_SETTINGS_BENCH_WARMUP_FRESH)) {
+	if (IS_ENABLED(CONFIG_TEST_SETTINGS_BENCH_WARMUP_FRESH)) {
 		return true;
 	}
 
@@ -567,7 +576,7 @@ static bool warmup_done(const struct gc_tracker *gc, uint32_t writes)
 		return gc->collections >= 2U;
 	}
 
-	return writes >= (4U * (uint32_t)CONFIG_SETTINGS_BENCH_ENTRIES);
+	return writes >= (4U * (uint32_t)CONFIG_TEST_SETTINGS_BENCH_ENTRIES);
 }
 
 /* Stores the entries, then runs mixed warm-up operations until the configured
@@ -575,8 +584,8 @@ static bool warmup_done(const struct gc_tracker *gc, uint32_t writes)
  */
 static int warm_up(struct gc_tracker *gc, storage_fs_t *fs, uint32_t *writes)
 {
-	uint32_t warmup_state = (uint32_t)CONFIG_SETTINGS_BENCH_SEED ^ 0xA5A55A5AU;
-	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	uint32_t warmup_state = (uint32_t)CONFIG_TEST_SETTINGS_BENCH_SEED ^ 0xA5A55A5AU;
+	uint8_t value[CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE];
 	char name[NAME_LEN];
 	struct entry *entry;
 	size_t idx;
@@ -586,7 +595,7 @@ static int warm_up(struct gc_tracker *gc, storage_fs_t *fs, uint32_t *writes)
 		warmup_state = 1U;
 	}
 
-	while ((rc == 0) && (entry_count < CONFIG_SETTINGS_BENCH_ENTRIES)) {
+	while ((rc == 0) && (entry_count < CONFIG_TEST_SETTINGS_BENCH_ENTRIES)) {
 		entry = &entries[entry_count];
 		do {
 			entry->key = prng_next();
@@ -603,8 +612,8 @@ static int warm_up(struct gc_tracker *gc, storage_fs_t *fs, uint32_t *writes)
 	}
 
 	while ((rc == 0) &&
-	       (!warmup_done(gc, *writes) || (entry_count < CONFIG_SETTINGS_BENCH_ENTRIES))) {
-		if (entry_count < CONFIG_SETTINGS_BENCH_ENTRIES) {
+	       (!warmup_done(gc, *writes) || (entry_count < CONFIG_TEST_SETTINGS_BENCH_ENTRIES))) {
+		if (entry_count < CONFIG_TEST_SETTINGS_BENCH_ENTRIES) {
 			entry = &entries[entry_count];
 			do {
 				entry->key = xorshift32(&warmup_state);
@@ -667,7 +676,7 @@ static enum bench_op pick_op(void)
 	/* Keep the store close to full: delete when full, otherwise add three times out
 	 * of four
 	 */
-	if ((entry_count == CONFIG_SETTINGS_BENCH_ENTRIES) || ((prng_next() % 4U) == 0U)) {
+	if ((entry_count == CONFIG_TEST_SETTINGS_BENCH_ENTRIES) || ((prng_next() % 4U) == 0U)) {
 		return OP_DELETE;
 	}
 
@@ -731,7 +740,7 @@ static size_t select_op_samples(uint32_t *out, size_t n, enum bench_op op)
 
 static void print_summaries(size_t n)
 {
-	static uint32_t values[CONFIG_SETTINGS_BENCH_OPS];
+	static uint32_t values[CONFIG_TEST_SETTINGS_BENCH_OPS];
 	static const struct {
 		enum bench_gc kind;
 		const char *metric;
@@ -804,7 +813,13 @@ static bool flash_io_read(struct flash_io_stats *io)
 static int erase_storage(void)
 {
 #if defined(SETTINGS_PARTITION)
+#if defined(CONFIG_SETTINGS_ZMS_CUSTOM_SECTOR_COUNT) || defined(CONFIG_SETTINGS_NVS)
+	struct flash_sector hw_sector;
+	uint32_t sector_cnt = 1U;
+	size_t max_len;
+#endif
 	const struct flash_area *fa;
+	size_t erase_len;
 	int rc;
 
 	rc = flash_area_open(SETTINGS_PARTITION, &fa);
@@ -812,7 +827,25 @@ static int erase_storage(void)
 		return rc;
 	}
 
-	rc = flash_area_flatten(fa, 0, fa->fa_size);
+	erase_len = fa->fa_size;
+#if defined(CONFIG_SETTINGS_ZMS_CUSTOM_SECTOR_COUNT) || defined(CONFIG_SETTINGS_NVS)
+	rc = flash_area_get_sectors(SETTINGS_PARTITION, &sector_cnt, &hw_sector);
+	if ((rc == 0) || (rc == -ENOMEM)) {
+#if defined(CONFIG_SETTINGS_ZMS_CUSTOM_SECTOR_COUNT)
+		max_len = (size_t)CONFIG_SETTINGS_ZMS_SECTOR_COUNT *
+			  (size_t)CONFIG_SETTINGS_ZMS_SECTOR_SIZE_MULT * hw_sector.fs_size;
+#else
+		max_len = (size_t)CONFIG_SETTINGS_NVS_SECTOR_COUNT *
+			  (size_t)CONFIG_SETTINGS_NVS_SECTOR_SIZE_MULT * hw_sector.fs_size;
+#endif
+		erase_len = MIN(fa->fa_size, max_len);
+	} else {
+		flash_area_close(fa);
+		return rc;
+	}
+#endif
+
+	rc = flash_area_flatten(fa, 0, erase_len);
 	flash_area_close(fa);
 
 	return rc;
@@ -883,10 +916,10 @@ int main(void)
 	       "warmup=" WARMUP_NAME ",ops=%d,seed=0x%08" PRIx32 ","
 	       "lookup_cache_size=%d,settings_cache_size=%d,cache_bytes=%zu,"
 	       "sectors=%" PRIu32 ",sector_size=%" PRIu32 "\n",
-	       CONFIG_BOARD_TARGET, CONFIG_SETTINGS_BENCH_ENTRIES,
-	       CONFIG_SETTINGS_BENCH_VALUE_SIZE, CONFIG_SETTINGS_BENCH_OPS,
-	       (uint32_t)CONFIG_SETTINGS_BENCH_SEED, LOOKUP_CACHE_SIZE,
-	       SETTINGS_CACHE_SIZE, CACHE_BYTES, sectors, sector_size);
+	       CONFIG_BOARD_TARGET, CONFIG_TEST_SETTINGS_BENCH_ENTRIES,
+	       CONFIG_TEST_SETTINGS_BENCH_VALUE_SIZE, CONFIG_TEST_SETTINGS_BENCH_OPS,
+	       (uint32_t)CONFIG_TEST_SETTINGS_BENCH_SEED, LOOKUP_CACHE_SIZE, SETTINGS_CACHE_SIZE,
+	       CACHE_BYTES, sectors, sector_size);
 
 	rc = warm_up(&gc, fs, &writes);
 	if (rc != 0) {
@@ -896,7 +929,7 @@ int main(void)
 
 	printk("MEASURE_START,warm_up_writes=%" PRIu32 ",switches=%" PRIu32 ",gc=%" PRIu32 "\n",
 	       writes, gc.switches, gc.collections);
-	if (IS_ENABLED(CONFIG_SETTINGS_BENCH_VERBOSE)) {
+	if (IS_ENABLED(CONFIG_TEST_SETTINGS_BENCH_VERBOSE)) {
 		printk("CSV_HEADER,seq,op,entries,ns,gc\n");
 	}
 
@@ -904,7 +937,7 @@ int main(void)
 	have_io_stats = flash_io_read(&io_before);
 #endif
 
-	while (done < CONFIG_SETTINGS_BENCH_OPS) {
+	while (done < CONFIG_TEST_SETTINGS_BENCH_OPS) {
 		op = pick_op();
 		index = ((op == OP_ADD) || (op == OP_SCAN)) ? entry_count
 							    : (prng_next() % entry_count);
@@ -931,7 +964,7 @@ int main(void)
 		op_samples[done] = (uint8_t)op;
 		gc_samples[done] = (uint8_t)gc_track(&gc, fs);
 
-		if (IS_ENABLED(CONFIG_SETTINGS_BENCH_VERBOSE)) {
+		if (IS_ENABLED(CONFIG_TEST_SETTINGS_BENCH_VERBOSE)) {
 			printk("CSV,%zu,%s,%zu,%" PRIu32 ",%u\n", done, op_names[op], entry_count,
 			       ns, gc_samples[done]);
 		}
@@ -940,9 +973,8 @@ int main(void)
 
 #if defined(CONFIG_FLASH_SIMULATOR_STATS)
 	if (have_io_stats && flash_io_read(&io_after)) {
-		printk("FLASH_IO,read_calls=%" PRIu32 ",bytes_read=%" PRIu32
-		       ",write_calls=%" PRIu32 ",bytes_written=%" PRIu32
-		       ",erase_calls=%" PRIu32 "\n",
+		printk("FLASH_IO,read_calls=%" PRIu32 ",bytes_read=%" PRIu32 ",write_calls=%" PRIu32
+		       ",bytes_written=%" PRIu32 ",erase_calls=%" PRIu32 "\n",
 		       io_after.read_calls - io_before.read_calls,
 		       io_after.bytes_read - io_before.bytes_read,
 		       io_after.write_calls - io_before.write_calls,
