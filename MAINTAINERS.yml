@@ -6359,6 +6359,7 @@ Settings:
   tests:
     - settings
     - sample.settings
+    - benchmark.settings
 
 Shell:
   status: maintained

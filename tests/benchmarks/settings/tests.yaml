@@ -1,11 +1,15 @@
 common:
+  platform_key:
+    - arch
   tags:
     - settings
     - benchmark
-  platform_allow:
-    - native_sim
-    - native_sim/native/64
-    - nrf52840dk/nrf52840
+  min_ram: 32
+  filter: (not CONFIG_ARCH_POSIX or CONFIG_BOARD_NATIVE_SIM) and
+          CONFIG_FLASH_HAS_PAGE_LAYOUT and
+          (dt_chosen_enabled("zephyr,settings-partition") or
+           dt_label_with_parent_compat_enabled("storage_partition", "fixed-partitions") or
+           dt_label_compat_enabled("storage_partition", "zephyr,mapped-partition"))
   integration_platforms:
     - native_sim
   timeout: 120
@@ -14,30 +18,15 @@ common:
     type: one_line
     record:
       regex:
-        - "SUMMARY,(?P<metric>[a-z_]+),count=(?P<count>[0-9]+),p50_ns=(?P<p50_ns>[0-9]+),\
-          p95_ns=(?P<p95_ns>[0-9]+),max_ns=(?P<max_ns>[0-9]+),mean_ns=(?P<mean_ns>[0-9]+)"
+        - "SUMMARY,(?P<metric>[a-z_]+),count=(?P<count>[0-9]+),min_ns=(?P<min_ns>[0-9]+),\
+          p50_ns=(?P<p50_ns>[0-9]+),p95_ns=(?P<p95_ns>[0-9]+),max_ns=(?P<max_ns>[0-9]+),\
+          mean_ns=(?P<mean_ns>[0-9]+)"
     regex:
       - "PROJECT EXECUTION SUCCESSFUL"
 tests:
   benchmark.settings.zms:
-    extra_args:
-      - EXTRA_CONF_FILE=overlay-zms.conf
-  benchmark.settings.zms.no_cache:
-    extra_args:
-      - EXTRA_CONF_FILE=overlay-zms-no-cache.conf
-  benchmark.settings.zms.filled:
-    extra_args:
-      - EXTRA_CONF_FILE=overlay-zms.conf
-    extra_configs:
-      - CONFIG_TEST_SETTINGS_FILL_PERCENT=75
+    extra_conf_files:
+      - overlay-zms.conf
   benchmark.settings.nvs:
-    extra_args:
-      - EXTRA_CONF_FILE=overlay-nvs.conf
-  benchmark.settings.nvs.no_cache:
-    extra_args:
-      - EXTRA_CONF_FILE=overlay-nvs-no-cache.conf
-  benchmark.settings.nvs.filled:
-    extra_args:
-      - EXTRA_CONF_FILE=overlay-nvs.conf
-    extra_configs:
-      - CONFIG_TEST_SETTINGS_FILL_PERCENT=75
+    extra_conf_files:
+      - overlay-nvs.conf

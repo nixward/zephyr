@@ -3,7 +3,7 @@
 
 mainmenu "Settings backend benchmark"
 
-config TEST_SETTINGS_ENTRIES
+config SETTINGS_BENCH_ENTRIES
 	int "Number of named entries kept in settings"
 	default 64
 	range 1 1024
@@ -11,65 +11,88 @@ config TEST_SETTINGS_ENTRIES
 	  The benchmark stores this many entries before timing, then adds,
 	  deletes and reads entries while never holding more than this many.
 
-config TEST_SETTINGS_FILL_PERCENT
-	int "Bytes to save before timing, in percent of the settings storage size"
-	default 0
-	range 0 400
-	help
-	  Before timing, rewrite the values of stored entries until the bytes
-	  passed to settings_save_one() (name and value) reach this share of the
-	  settings storage size. 0 times a fresh store that holds only the
-	  entries, 75 a store three quarters through its first pass, and 150 or
-	  more a store that has already been garbage collected.
+choice SETTINGS_BENCH_WARMUP
+	prompt "Store state before timing"
+	default SETTINGS_BENCH_WARMUP_FRESH
 
-config TEST_SETTINGS_VALUE_SIZE
+config SETTINGS_BENCH_WARMUP_FRESH
+	bool "Fresh store holding only the initial entries"
+	help
+	  Populate SETTINGS_BENCH_ENTRIES entries on an erased partition and
+	  start timing immediately.
+
+config SETTINGS_BENCH_WARMUP_PRE_GC
+	bool "Loaded store right before first closed-sector GC"
+	help
+	  On partitions with more than two sectors, runs mixed warm-up
+	  operations until all sector_count - 2 prior sectors are closed,
+	  stopping upon entering the last unused sector (~1 sector of headroom
+	  before the first closed-sector garbage collection). On two-sector
+	  partitions, fills the active sector until at most half remains free.
+	  To keep the timed run strictly GC-free, set SETTINGS_BENCH_OPS small
+	  enough to fit inside the reported active_free headroom.
+
+config SETTINGS_BENCH_WARMUP_STEADY
+	bool "Steady-state store right after closed-sector GC"
+	help
+	  Run mixed warm-up operations until at least two closed-sector
+	  garbage collections have completed, stopping right after the second
+	  collection for maximum post-GC headroom and a realistic entry mix.
+
+endchoice
+
+config SETTINGS_BENCH_VALUE_SIZE
 	int "Size of each value, in bytes"
-	default 17
+	default 16
 	range 1 256
 	help
-	  The default is the size of an OpenThread child info record.
+	  Size of each stored value in bytes. The default of 16 bytes exceeds
+	  ZMS inline ATE storage so value writes exercise the data section.
 
-config TEST_SETTINGS_READ_PERCENT
-	int "Share of reads among the timed operations, in percent"
-	default 33
-	range 0 100
-	help
-	  The other operations delete an entry when the store holds
-	  TEST_SETTINGS_ENTRIES entries and otherwise add one three times out of four,
-	  which keeps the number of entries close to TEST_SETTINGS_ENTRIES.
-
-choice TEST_SETTINGS_ACCESS
+choice SETTINGS_BENCH_ACCESS
 	prompt "Access pattern"
-	default TEST_SETTINGS_ACCESS_INDEX_WALK
+	default SETTINGS_BENCH_ACCESS_DIRECT
 
-config TEST_SETTINGS_ACCESS_INDEX_WALK
-	bool "Walk the subtree to the n-th entry, as OpenThread does"
-	help
-	  Reads and deletes call settings_load_subtree_direct() on the subtree
-	  and stop at the n-th entry; a delete calls settings_delete() from the
-	  callback. Adds first check with settings_load_subtree_direct() that
-	  the new name does not exist.
-
-config TEST_SETTINGS_ACCESS_DIRECT
+config SETTINGS_BENCH_ACCESS_DIRECT
 	bool "Access each entry by its name"
 	help
 	  Reads call settings_load_one() and deletes settings_delete() on the
 	  name of the entry. Adds first check with settings_get_val_len() that
 	  the new name does not exist.
 
+config SETTINGS_BENCH_ACCESS_INDEX_WALK
+	bool "Walk the subtree to the n-th entry"
+	help
+	  Reads and deletes call settings_load_subtree_direct() on the subtree
+	  and stop at the n-th entry; a delete calls settings_delete() from the
+	  callback. Adds first check with settings_load_subtree_direct() that
+	  the new name does not exist.
+
 endchoice
 
-config TEST_SETTINGS_OPS
+config SETTINGS_BENCH_OPS
 	int "Number of timed operations"
 	default 300
 	range 10 2000
+	help
+	  Number of timed add, update, delete, and read operations executed
+	  after the warm-up phase.
 
-config TEST_SETTINGS_SEED
+config SETTINGS_BENCH_SEED
 	hex "Seed of the pseudo-random names, values and operations"
 	default 0x5eed1234
 	range 0x1 0xffffffff
+	help
+	  Non-zero 32-bit PRNG seed so that the key, value, and operation
+	  sequence is reproducible across runs and backends.
+
+config SETTINGS_BENCH_VERBOSE
+	bool "Print per-operation CSV lines"
+	help
+	  Print CSV_HEADER and one CSV line per timed operation. Disable to
+	  keep console output compact when only summary metrics are needed.
 
 configdefault TIMING_FUNCTIONS
-	default y if !ARCH_POSIX
+	default y if !BOARD_NATIVE_SIM
 
 source "Kconfig.zephyr"
