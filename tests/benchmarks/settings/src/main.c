@@ -5,10 +5,10 @@
  * Settings backend benchmark.
  *
  * Stores CONFIG_SETTINGS_BENCH_ENTRIES named entries under "bench/item/<rand32>",
- * then times a pseudo-random sequence of adds, updates, deletes and reads, and prints
- * the percentiles per operation, the duration of operations that triggered sector
- * switches or garbage collection, and the time of a full settings_load(). The sequence
- * only depends on CONFIG_SETTINGS_BENCH_SEED.
+ * then times a pseudo-random sequence of adds, updates, deletes, reads and subtree
+ * scans, and prints the percentiles per operation, the duration of operations that
+ * triggered sector switches or garbage collection, and the time of a full
+ * settings_load(). The sequence only depends on CONFIG_SETTINGS_BENCH_SEED.
  */
 
 #include <errno.h>
@@ -125,6 +125,7 @@ enum bench_op {
 	OP_UPDATE,
 	OP_DELETE,
 	OP_READ,
+	OP_SCAN,
 	OP_COUNT,
 };
 
@@ -149,6 +150,11 @@ struct gc_tracker {
 	uint32_t collections;
 };
 
+struct scan_ctx {
+	size_t count;
+	int status;
+};
+
 #if defined(CONFIG_FLASH_SIMULATOR_STATS)
 struct flash_io_stats {
 	uint32_t read_calls;
@@ -168,7 +174,7 @@ static uint32_t samples[CONFIG_SETTINGS_BENCH_OPS];
 static uint8_t op_samples[CONFIG_SETTINGS_BENCH_OPS];
 static uint8_t gc_samples[CONFIG_SETTINGS_BENCH_OPS];
 
-static const char *const op_names[OP_COUNT] = {"add", "update", "delete", "read"};
+static const char *const op_names[OP_COUNT] = {"add", "update", "delete", "read", "scan"};
 
 /* Entries settings_load() passed to the handler */
 static size_t loaded_count;
@@ -374,6 +380,56 @@ static int op_read(size_t index, uint32_t *ns)
 	make_value(expected, &entries[index]);
 	if (memcmp(value, expected, sizeof(expected)) != 0) {
 		printk("ERR,read index %zu: value differs\n", index);
+		return -EBADMSG;
+	}
+
+	return 0;
+}
+
+static int scan_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
+		   void *param)
+{
+	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	struct scan_ctx *ctx = param;
+	ssize_t rc;
+
+	ARG_UNUSED(key);
+
+	if (len != sizeof(value)) {
+		ctx->status = -EBADMSG;
+		return -EBADMSG;
+	}
+
+	rc = read_cb(cb_arg, value, sizeof(value));
+	if (rc != (ssize_t)sizeof(value)) {
+		ctx->status = -EIO;
+		return -EIO;
+	}
+
+	ctx->count++;
+
+	return 0;
+}
+
+static int op_scan(uint32_t *ns)
+{
+	struct scan_ctx ctx = {0};
+	perf_ts_t start;
+	int rc;
+
+	start = perf_now();
+	rc = settings_load_subtree_direct(SUBTREE, scan_cb, &ctx);
+	*ns = perf_ns(start);
+	if (rc == 0) {
+		rc = ctx.status;
+	}
+	if (rc != 0) {
+		printk("ERR,scan failed %d\n", rc);
+		return rc;
+	}
+
+	if (ctx.count != entry_count) {
+		printk("ERR,scan found %zu entries, expected %zu\n", ctx.count, entry_count);
 		return -EBADMSG;
 	}
 
@@ -596,6 +652,10 @@ static enum bench_op pick_op(void)
 	}
 
 	roll = prng_next() % 100U;
+	if (roll < 5U) {
+		return OP_SCAN;
+	}
+
 	if (roll < 25U) {
 		return OP_READ;
 	}
@@ -846,7 +906,8 @@ int main(void)
 
 	while (done < CONFIG_SETTINGS_BENCH_OPS) {
 		op = pick_op();
-		index = (op == OP_ADD) ? entry_count : (prng_next() % entry_count);
+		index = ((op == OP_ADD) || (op == OP_SCAN)) ? entry_count
+							    : (prng_next() % entry_count);
 		ns = 0U;
 
 		if (op == OP_ADD) {
@@ -855,8 +916,10 @@ int main(void)
 			rc = op_update(index, &ns);
 		} else if (op == OP_DELETE) {
 			rc = op_delete(index, &ns);
-		} else {
+		} else if (op == OP_READ) {
 			rc = op_read(index, &ns);
+		} else {
+			rc = op_scan(&ns);
 		}
 		if (rc != 0) {
 			printk("ERR,seq %zu %s index %zu failed %d\n", done, op_names[op], index,

@@ -2,10 +2,10 @@ Settings Backend Benchmark
 ##########################
 
 This benchmark times the settings subsystem on ZMS, NVS, and other settings backends with a mixed
-workload of named entries under ``bench/item/<rand32>`` (25% reads, 25% updates, 50% adds/deletes)
-in a pseudo-random order. It reports per-operation latency percentiles (excluding sector switches and
-garbage collections), the duration of operations that triggered a sector switch or garbage
-collection, a full ``settings_load()`` duration, and flash I/O counters when
+workload of named entries under ``bench/item/<rand32>`` (5% subtree scans, 20% reads, 25% updates,
+50% adds/deletes) in a pseudo-random order. It reports per-operation latency percentiles (excluding
+sector switches and garbage collections), the duration of operations that triggered a sector switch
+or garbage collection, a full ``settings_load()`` duration, and flash I/O counters when
 ``CONFIG_FLASH_SIMULATOR_STATS`` is enabled.
 
 Unlike :ref:`ztest_benchmarking` suites that isolate and repeat a single stateless call, or
@@ -99,26 +99,28 @@ The benchmark clears the settings partition at start (for flash-mapped backends)
 Test intent
 ***********
 
-* **Workload**: A stateful 25% read, 25% update, 25% add, 25% delete trace at a fixed entry count
-  models persistent peer, session, or child records where stale ATEs and tombstones accumulate over
-  time (unlike stateless burst-write benchmarks).
+* **Workload**: A stateful 5% subtree scan, 20% read, 25% update, 25% add, 25% delete trace at a
+  fixed entry count models persistent peer, session, or child records where stale ATEs and
+  tombstones accumulate over time (unlike stateless burst-write benchmarks).
 * **Warm-up modes**:
 
-  * ``STEADY`` (default): Aged store past wraparound, measuring steady-state non-GC latency alongside
-    real closed-sector ``gc_op`` latency and GC frequency.
-  * ``FRESH``: Factory-new baseline (1--2 sectors touched, no closed-sector GC; not representative of
-    an aged device).
+  * ``STEADY`` (default): Aged store past wraparound, measuring steady-state non-GC latency
+    alongside real closed-sector ``gc_op`` latency and GC frequency.
+  * ``FRESH``: Factory-new baseline (1--2 sectors touched, no closed-sector GC; not representative
+    of an aged device).
 
 * **Metrics**:
 
   * ``add`` / ``update`` / ``delete`` / ``read``: Direct API calls (``settings_save_one()``,
     ``settings_delete()``, ``settings_load_one()``), excluding sector switches and GC.
+  * ``scan``: Full subtree enumeration via ``settings_load_subtree_direct()``, reading every entry
+    in the subtree (excluding sector switches and GC).
   * ``switch_op`` / ``gc_op``: Total duration of operations that triggered a clean sector switch or
     closed-sector live-entry migration plus erase. Metrics with ``count=0`` are omitted.
   * ``load_all``: Full ``settings_load()`` on the populated store with warm caches (does not include
     cold mount/cache-rebuild time in ``settings_subsys_init()``).
   * ``FLASH_IO`` (when ``CONFIG_FLASH_SIMULATOR_STATS=y``): Deterministic flash read/write/erase
-    counts and byte totals across the timed loop.
+    counts and byte totals across the combined 5-operation timed loop.
 
 Output
 ******
@@ -132,8 +134,8 @@ Times are in nanoseconds (per-operation samples saturate at ``UINT32_MAX`` ns, ~
   ``seq,op,entries,ns,gc`` where ``gc`` is 1 on a clean switch or 2 on a closed-sector collection.
 * ``FLASH_IO`` (when ``CONFIG_FLASH_SIMULATOR_STATS=y``): ``read_calls``, ``bytes_read``,
   ``write_calls``, ``bytes_written``, and ``erase_calls`` during the timed loop.
-* ``SUMMARY``: ``add``, ``update``, ``delete``, ``read`` (excluding sector switches and GC),
-  ``switch_op`` / ``gc_op`` (when count > 0), and ``load_all``.
+* ``SUMMARY``: ``add``, ``update``, ``delete``, ``read``, ``scan`` (excluding sector switches and
+  GC), ``switch_op`` / ``gc_op`` (when count > 0), and ``load_all``.
 * ``GC``: cumulative sector switches and garbage collections.
 
 Reading the results
@@ -157,12 +159,13 @@ Sample output
 
    CONFIG,board=native_sim/native/64,backend=zms,entries=64,value_size=16,warmup=steady,ops=300,seed=0x5eed1234,lookup_cache_size=512,settings_cache_size=128,cache_bytes=5120,sectors=8,sector_size=4096
    MEASURE_START,warm_up_writes=423,switches=8,gc=2
-   FLASH_IO,read_calls=351953,bytes_read=5640136,write_calls=1060,bytes_written=17224,erase_calls=4
-   SUMMARY,add,count=76,min_ns=951,p50_ns=5810,p95_ns=9638,max_ns=9798,mean_ns=5380
-   SUMMARY,update,count=72,min_ns=571,p50_ns=611,p95_ns=6462,max_ns=8155,mean_ns=1595
-   SUMMARY,delete,count=78,min_ns=1232,p50_ns=2164,p95_ns=9338,max_ns=20127,mean_ns=3702
-   SUMMARY,read,count=70,min_ns=621,p50_ns=632,p95_ns=13806,max_ns=18124,mean_ns=3179
-   SUMMARY,gc_op,count=4,min_ns=322313,p50_ns=470030,p95_ns=491811,max_ns=491811,mean_ns=440269
+   FLASH_IO,read_calls=723167,bytes_read=11582554,write_calls=1053,bytes_written=17106,erase_calls=4
+   SUMMARY,add,count=73,min_ns=1352,p50_ns=9137,p95_ns=13785,max_ns=15449,mean_ns=7742
+   SUMMARY,update,count=79,min_ns=811,p50_ns=872,p95_ns=9488,max_ns=11652,mean_ns=2324
+   SUMMARY,delete,count=77,min_ns=2084,p50_ns=3426,p95_ns=14387,max_ns=17613,mean_ns=5390
+   SUMMARY,read,count=51,min_ns=901,p50_ns=932,p95_ns=19988,max_ns=24336,mean_ns=3688
+   SUMMARY,scan,count=16,min_ns=231634,p50_ns=285043,p95_ns=313737,max_ns=313737,mean_ns=280327
+   SUMMARY,gc_op,count=4,min_ns=525013,p50_ns=597389,p95_ns=632443,max_ns=632443,mean_ns=590653
    GC,switches=12,gc=6
-   SUMMARY,load_all,count=1,min_ns=221405,p50_ns=221405,p95_ns=221405,max_ns=221405,mean_ns=221405
+   SUMMARY,load_all,count=1,min_ns=258304,p50_ns=258304,p95_ns=258304,max_ns=258304,mean_ns=258304
    PROJECT EXECUTION SUCCESSFUL
