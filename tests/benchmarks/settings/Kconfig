@@ -13,31 +13,20 @@ config SETTINGS_BENCH_ENTRIES
 
 choice SETTINGS_BENCH_WARMUP
 	prompt "Store state before timing"
-	default SETTINGS_BENCH_WARMUP_FRESH
-
-config SETTINGS_BENCH_WARMUP_FRESH
-	bool "Fresh store holding only the initial entries"
-	help
-	  Populate SETTINGS_BENCH_ENTRIES entries on an erased partition and
-	  start timing immediately.
-
-config SETTINGS_BENCH_WARMUP_PRE_GC
-	bool "Loaded store right before first closed-sector GC"
-	help
-	  On partitions with more than two sectors, runs mixed warm-up
-	  operations until all sector_count - 2 prior sectors are closed,
-	  stopping upon entering the last unused sector (~1 sector of headroom
-	  before the first closed-sector garbage collection). On two-sector
-	  partitions, fills the active sector until at most half remains free.
-	  To keep the timed run strictly GC-free, set SETTINGS_BENCH_OPS small
-	  enough to fit inside the reported active_free headroom.
+	default SETTINGS_BENCH_WARMUP_STEADY
 
 config SETTINGS_BENCH_WARMUP_STEADY
 	bool "Steady-state store right after closed-sector GC"
 	help
 	  Run mixed warm-up operations until at least two closed-sector
-	  garbage collections have completed, stopping right after the second
-	  collection for maximum post-GC headroom and a realistic entry mix.
+	  garbage collections have completed on ZMS or NVS, or
+	  4 * SETTINGS_BENCH_ENTRIES writes on other backends.
+
+config SETTINGS_BENCH_WARMUP_FRESH
+	bool "Fresh store holding only the initial entries"
+	help
+	  Populate SETTINGS_BENCH_ENTRIES entries on a fresh store and
+	  start timing immediately.
 
 endchoice
 
@@ -48,27 +37,6 @@ config SETTINGS_BENCH_VALUE_SIZE
 	help
 	  Size of each stored value in bytes. The default of 16 bytes exceeds
 	  ZMS inline ATE storage so value writes exercise the data section.
-
-choice SETTINGS_BENCH_ACCESS
-	prompt "Access pattern"
-	default SETTINGS_BENCH_ACCESS_DIRECT
-
-config SETTINGS_BENCH_ACCESS_DIRECT
-	bool "Access each entry by its name"
-	help
-	  Reads call settings_load_one() and deletes settings_delete() on the
-	  name of the entry. Adds first check with settings_get_val_len() that
-	  the new name does not exist.
-
-config SETTINGS_BENCH_ACCESS_INDEX_WALK
-	bool "Walk the subtree to the n-th entry"
-	help
-	  Reads and deletes call settings_load_subtree_direct() on the subtree
-	  and stop at the n-th entry; a delete calls settings_delete() from the
-	  callback. Adds first check with settings_load_subtree_direct() that
-	  the new name does not exist.
-
-endchoice
 
 config SETTINGS_BENCH_OPS
 	int "Number of timed operations"
@@ -89,8 +57,9 @@ config SETTINGS_BENCH_SEED
 config SETTINGS_BENCH_VERBOSE
 	bool "Print per-operation CSV lines"
 	help
-	  Print CSV_HEADER and one CSV line per timed operation. Disable to
-	  keep console output compact when only summary metrics are needed.
+	  Print CSV_HEADER and one CSV line (seq,op,entries,ns,gc) per timed
+	  operation. Disable to keep console output compact when only summary
+	  metrics are needed.
 
 configdefault TIMING_FUNCTIONS
 	default y if !BOARD_NATIVE_SIM

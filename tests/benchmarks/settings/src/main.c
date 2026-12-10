@@ -6,9 +6,9 @@
  *
  * Stores CONFIG_SETTINGS_BENCH_ENTRIES named entries under "bench/item/<rand32>",
  * then times a pseudo-random sequence of adds, updates, deletes and reads, and prints
- * the percentiles per operation, the delay added by sector switches and garbage
- * collection, and the time of a full settings_load(). The sequence only depends
- * on CONFIG_SETTINGS_BENCH_SEED.
+ * the percentiles per operation, the duration of operations that triggered sector
+ * switches or garbage collection, and the time of a full settings_load(). The sequence
+ * only depends on CONFIG_SETTINGS_BENCH_SEED.
  */
 
 #include <errno.h>
@@ -16,10 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <zephyr/drivers/flash.h>
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
-#include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 
@@ -27,8 +25,25 @@
 #include <zephyr/kvss/zms.h>
 #elif defined(CONFIG_SETTINGS_NVS)
 #include <zephyr/kvss/nvs.h>
+#endif
+
+#if defined(CONFIG_SETTINGS_ZMS) || defined(CONFIG_SETTINGS_NVS)
+#define HAS_KVSS_BACKEND 1
 #else
-#error "Select a settings backend, e.g. with -DEXTRA_CONF_FILE=overlay-zms.conf"
+#define HAS_KVSS_BACKEND 0
+#endif
+
+#if defined(CONFIG_SETTINGS_ZMS) || defined(CONFIG_SETTINGS_NVS) || defined(CONFIG_SETTINGS_FCB)
+#include <zephyr/storage/flash_map.h>
+#if DT_HAS_CHOSEN(zephyr_settings_partition)
+#define SETTINGS_PARTITION DT_PARTITION_ID(DT_CHOSEN(zephyr_settings_partition))
+#else
+#define SETTINGS_PARTITION PARTITION_ID(storage_partition)
+#endif
+#endif
+
+#if defined(CONFIG_FLASH_SIMULATOR_STATS)
+#include <zephyr/stats/stats.h>
 #endif
 
 #if defined(CONFIG_BOARD_NATIVE_SIM)
@@ -57,12 +72,14 @@ typedef struct zms_fs storage_fs_t;
 #else
 #define SETTINGS_CACHE_SIZE 0
 #endif
-#else
+
+#define CACHE_BYTES                                                                                \
+	(((size_t)LOOKUP_CACHE_SIZE * sizeof(uint64_t)) +                                          \
+	 ((size_t)SETTINGS_CACHE_SIZE * 2U * sizeof(uint32_t)))
+#elif defined(CONFIG_SETTINGS_NVS)
 #define BACKEND_NAME "nvs"
 /* Address bits above the offset in an NVS address (ADDR_SECT_SHIFT in nvs_priv.h) */
 #define SECTOR_SHIFT 16U
-/* sizeof(struct nvs_ate) in nvs_priv.h */
-#define NVS_ATE_SIZE 8U
 typedef struct nvs_fs storage_fs_t;
 
 #if defined(CONFIG_NVS_LOOKUP_CACHE)
@@ -76,32 +93,32 @@ typedef struct nvs_fs storage_fs_t;
 #else
 #define SETTINGS_CACHE_SIZE 0
 #endif
+
+#define CACHE_BYTES                                                                                \
+	(((size_t)LOOKUP_CACHE_SIZE * sizeof(uint32_t)) +                                          \
+	 ((size_t)SETTINGS_CACHE_SIZE * 2U * sizeof(uint16_t)))
+#else
+typedef void storage_fs_t;
+#define LOOKUP_CACHE_SIZE   0
+#define SETTINGS_CACHE_SIZE 0
+#define CACHE_BYTES         ((size_t)0U)
+#if defined(CONFIG_SETTINGS_FCB)
+#define BACKEND_NAME "fcb"
+#elif defined(CONFIG_SETTINGS_FILE)
+#define BACKEND_NAME "file"
+#else
+#define BACKEND_NAME "other"
+#endif
 #endif /* CONFIG_SETTINGS_ZMS */
 
 #if defined(CONFIG_SETTINGS_BENCH_WARMUP_FRESH)
 #define WARMUP_NAME "fresh"
-#elif defined(CONFIG_SETTINGS_BENCH_WARMUP_PRE_GC)
-#define WARMUP_NAME "pre_gc"
 #else
 #define WARMUP_NAME "steady"
 #endif
 
-/* The partition the settings ZMS and NVS backends use */
-#if DT_HAS_CHOSEN(zephyr_settings_partition)
-#define SETTINGS_PARTITION DT_PARTITION_ID(DT_CHOSEN(zephyr_settings_partition))
-#else
-#define SETTINGS_PARTITION PARTITION_ID(storage_partition)
-#endif
-
-#if defined(CONFIG_SETTINGS_BENCH_ACCESS_DIRECT)
-#define ACCESS_NAME "direct"
-#else
-#define ACCESS_NAME "index_walk"
-#endif
-
 #define SUBTREE  "bench/item"
 #define NAME_LEN 32
-#define KEY_LEN  12
 
 enum bench_op {
 	OP_ADD,
@@ -126,38 +143,28 @@ struct entry {
 	uint32_t version;
 };
 
-struct op_result {
-	uint32_t total_ns;
-	/* Time of the settings_save_one() or settings_delete() call alone */
-	uint32_t call_ns;
-};
-
-/* State of a read or delete: the callbacks record what they found, which is checked
- * once the timed call is over
- */
-struct walk_ctx {
-	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
-	char key[KEY_LEN];
-	size_t len;
-	uint32_t call_ns;
-	int32_t target;
-	int32_t index;
-	int status;
-};
-
 struct gc_tracker {
 	uint32_t last_sector;
 	uint32_t switches;
 	uint32_t collections;
 };
 
+#if defined(CONFIG_FLASH_SIMULATOR_STATS)
+struct flash_io_stats {
+	uint32_t read_calls;
+	uint32_t bytes_read;
+	uint32_t write_calls;
+	uint32_t bytes_written;
+	uint32_t erase_calls;
+};
+#endif
+
 /* Entries currently stored, in insertion order */
 static struct entry entries[CONFIG_SETTINGS_BENCH_ENTRIES];
 static size_t entry_count;
 
 /* One sample per timed operation */
-static uint32_t total_samples[CONFIG_SETTINGS_BENCH_OPS];
-static uint32_t call_samples[CONFIG_SETTINGS_BENCH_OPS];
+static uint32_t samples[CONFIG_SETTINGS_BENCH_OPS];
 static uint8_t op_samples[CONFIG_SETTINGS_BENCH_OPS];
 static uint8_t gc_samples[CONFIG_SETTINGS_BENCH_OPS];
 
@@ -262,21 +269,6 @@ static bool key_in_use(uint32_t key)
 	return false;
 }
 
-/* Returns the index of the entry named key, or entry_count when there is none */
-static size_t find_entry(const char *key)
-{
-	char buf[KEY_LEN];
-
-	for (size_t i = 0U; i < entry_count; i++) {
-		(void)snprintk(buf, sizeof(buf), "%08" PRIx32, entries[i].key);
-		if (strcmp(key, buf) == 0) {
-			return i;
-		}
-	}
-
-	return entry_count;
-}
-
 static void remove_entry(size_t index)
 {
 	entry_count--;
@@ -284,146 +276,25 @@ static void remove_entry(size_t index)
 		      (entry_count - index) * sizeof(entries[0]));
 }
 
-static int exists_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
-		     void *param)
-{
-	bool *exists = param;
-
-	ARG_UNUSED(key);
-	ARG_UNUSED(len);
-	ARG_UNUSED(read_cb);
-	ARG_UNUSED(cb_arg);
-
-	*exists = true;
-
-	return 1;
-}
-
-/* Returns true when the walk reached ctx->target and records the key found there */
-static bool walk_at_target(struct walk_ctx *ctx, const char *key, size_t len)
-{
-	if (ctx->target != ctx->index) {
-		ctx->index++;
-		return false;
-	}
-
-	if ((key == NULL) || (strlen(key) >= sizeof(ctx->key))) {
-		ctx->status = -EBADMSG;
-		return true;
-	}
-
-	(void)memcpy(ctx->key, key, strlen(key) + 1U);
-	ctx->len = len;
-	ctx->status = 0;
-
-	return true;
-}
-
-static void read_value(struct walk_ctx *ctx, settings_read_cb read_cb, void *cb_arg)
-{
-	ssize_t rc;
-
-	rc = read_cb(cb_arg, ctx->value, sizeof(ctx->value));
-	if (rc != (ssize_t)sizeof(ctx->value)) {
-		ctx->status = -EIO;
-	}
-}
-
-static int walk_delete_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
-			  void *param)
-{
-	struct walk_ctx *ctx = param;
-	char name[NAME_LEN];
-	perf_ts_t start;
-
-	ARG_UNUSED(read_cb);
-	ARG_UNUSED(cb_arg);
-
-	if (!walk_at_target(ctx, key, len)) {
-		return 0;
-	}
-
-	if (ctx->status == 0) {
-		(void)snprintk(name, sizeof(name), SUBTREE "/%s", key);
-		start = perf_now();
-		ctx->status = settings_delete(name);
-		ctx->call_ns = perf_ns(start);
-	}
-
-	return 1;
-}
-
-static int walk_read_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
-			void *param)
-{
-	struct walk_ctx *ctx = param;
-
-	if (!walk_at_target(ctx, key, len)) {
-		return 0;
-	}
-
-	if (ctx->status == 0) {
-		read_value(ctx, read_cb, cb_arg);
-	}
-
-	return 1;
-}
-
-/* Returns 1 when an entry named name exists, 0 when not, or a negative error */
-static int name_exists(const char *name)
-{
-	bool exists = false;
-	ssize_t len;
-	int rc;
-
-	if (IS_ENABLED(CONFIG_SETTINGS_BENCH_ACCESS_DIRECT)) {
-		len = settings_get_val_len(name);
-		if (len < 0) {
-			return (int)len;
-		}
-
-		return (len > 0) ? 1 : 0;
-	}
-
-	rc = settings_load_subtree_direct(name, exists_cb, &exists);
-	if (rc != 0) {
-		return rc;
-	}
-
-	return exists ? 1 : 0;
-}
-
-static int op_add(struct op_result *res)
+static int op_add(uint32_t *ns)
 {
 	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
 	struct entry *entry = &entries[entry_count];
 	char name[NAME_LEN];
 	perf_ts_t start;
-	perf_ts_t call;
 	int rc;
 
-	entry->key = prng_next();
+	do {
+		entry->key = prng_next();
+	} while (key_in_use(entry->key));
+
 	entry->version = 0U;
 	make_name(name, entry->key);
 	make_value(value, entry);
 
 	start = perf_now();
-	rc = name_exists(name);
-	while (rc == 1) {
-		entry->key = prng_next();
-		make_name(name, entry->key);
-		make_value(value, entry);
-		rc = name_exists(name);
-	}
-
-	if (rc != 0) {
-		return rc;
-	}
-
-	call = perf_now();
 	rc = settings_save_one(name, value, sizeof(value));
-	res->call_ns = perf_ns(call);
-	res->total_ns = perf_ns(start);
+	*ns = perf_ns(start);
 	if (rc != 0) {
 		return rc;
 	}
@@ -434,7 +305,7 @@ static int op_add(struct op_result *res)
 }
 
 /* Overwrites an existing entry with a new value for the same name */
-static int op_update(size_t index, struct op_result *res)
+static int op_update(size_t index, uint32_t *ns)
 {
 	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
 	struct entry next = entries[index];
@@ -448,8 +319,7 @@ static int op_update(size_t index, struct op_result *res)
 
 	start = perf_now();
 	rc = settings_save_one(name, value, sizeof(value));
-	res->total_ns = perf_ns(start);
-	res->call_ns = res->total_ns;
+	*ns = perf_ns(start);
 	if (rc != 0) {
 		return rc;
 	}
@@ -459,102 +329,61 @@ static int op_update(size_t index, struct op_result *res)
 	return 0;
 }
 
-/* Reads or deletes the entry at index, by walking the subtree or by name */
-static int op_read_delete(enum bench_op op, size_t index, struct op_result *res)
+static int op_delete(size_t index, uint32_t *ns)
 {
-	uint8_t expected[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
-	struct walk_ctx ctx = {
-		.target = (int32_t)index,
-		.status = -ENOENT,
-	};
 	char name[NAME_LEN];
-	size_t found = index;
 	perf_ts_t start;
-	ssize_t len;
 	int rc;
 
-	if (IS_ENABLED(CONFIG_SETTINGS_BENCH_ACCESS_DIRECT)) {
-		make_name(name, entries[index].key);
-		(void)snprintk(ctx.key, sizeof(ctx.key), "%08" PRIx32, entries[index].key);
-		start = perf_now();
-		if (op == OP_DELETE) {
-			rc = settings_delete(name);
-			len = CONFIG_SETTINGS_BENCH_VALUE_SIZE;
-		} else {
-			len = settings_load_one(name, ctx.value, sizeof(ctx.value));
-			rc = (len < 0) ? (int)len : 0;
-		}
-		res->total_ns = perf_ns(start);
-		ctx.len = (len > 0) ? (size_t)len : 0U;
-		ctx.status = 0;
-		res->call_ns = (op == OP_DELETE) ? res->total_ns : 0U;
-	} else {
-		start = perf_now();
-		rc = settings_load_subtree_direct(
-			SUBTREE, (op == OP_DELETE) ? walk_delete_cb : walk_read_cb, &ctx);
-		res->total_ns = perf_ns(start);
-		res->call_ns = ctx.call_ns;
-		if ((rc == 0) && (ctx.status == 0)) {
-			/* The entry at an index depends on the backend: check it by name */
-			found = find_entry(ctx.key);
-		}
-	}
-
-	if (rc == 0) {
-		rc = ctx.status;
-	}
-
+	make_name(name, entries[index].key);
+	start = perf_now();
+	rc = settings_delete(name);
+	*ns = perf_ns(start);
 	if (rc != 0) {
-		printk("ERR,%s index %zu failed %d\n", op_names[op], index, rc);
+		printk("ERR,delete index %zu failed %d\n", index, rc);
 		return rc;
 	}
 
-	if ((found == entry_count) || (ctx.len != CONFIG_SETTINGS_BENCH_VALUE_SIZE)) {
-		printk("ERR,%s index %zu: unexpected entry %s (%zu bytes)\n", op_names[op], index,
-		       ctx.key, ctx.len);
+	remove_entry(index);
+
+	return 0;
+}
+
+static int op_read(size_t index, uint32_t *ns)
+{
+	uint8_t expected[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	uint8_t value[CONFIG_SETTINGS_BENCH_VALUE_SIZE];
+	char name[NAME_LEN];
+	perf_ts_t start;
+	ssize_t len;
+
+	make_name(name, entries[index].key);
+	start = perf_now();
+	len = settings_load_one(name, value, sizeof(value));
+	*ns = perf_ns(start);
+	if (len < 0) {
+		printk("ERR,read index %zu failed %zd\n", index, len);
+		return (int)len;
+	}
+
+	if ((size_t)len != sizeof(value)) {
+		printk("ERR,read index %zu: unexpected length %zd\n", index, len);
 		return -EBADMSG;
 	}
 
-	if (op == OP_READ) {
-		make_value(expected, &entries[found]);
-		if (memcmp(ctx.value, expected, sizeof(expected)) != 0) {
-			printk("ERR,read index %zu: value differs\n", index);
-			return -EBADMSG;
-		}
-	} else {
-		remove_entry(found);
+	make_value(expected, &entries[index]);
+	if (memcmp(value, expected, sizeof(expected)) != 0) {
+		printk("ERR,read index %zu: value differs\n", index);
+		return -EBADMSG;
 	}
 
 	return 0;
 }
 
+#if HAS_KVSS_BACKEND
 static uint32_t write_sector(const storage_fs_t *fs)
 {
 	return (uint32_t)(fs->ate_wra >> SECTOR_SHIFT);
-}
-
-/* Returns remaining contiguous space in the active sector without underflowing */
-static size_t active_sector_free(storage_fs_t *fs)
-{
-#if defined(CONFIG_SETTINGS_ZMS)
-	ssize_t free_bytes = zms_active_sector_free_space(fs);
-
-	return (free_bytes > 0) ? (size_t)free_bytes : 0U;
-#else
-	size_t wbs = fs->flash_parameters->write_block_size;
-	size_t data_off = fs->data_wra & 0xFFFFU;
-	size_t ate_off = fs->ate_wra & 0xFFFFU;
-	size_t ate_size;
-	size_t reserve;
-
-	ate_size = ROUND_UP(NVS_ATE_SIZE, MAX(wbs, 1U));
-	reserve = ate_size + (IS_ENABLED(CONFIG_NVS_DATA_CRC) ? sizeof(uint32_t) : 0U);
-	if (ate_off <= (data_off + reserve)) {
-		return 0U;
-	}
-
-	return ate_off - data_off - reserve;
-#endif
 }
 
 /* Each time ZMS or NVS moves to a new sector, *_gc() prepares the sector after it.
@@ -585,6 +414,15 @@ static enum bench_gc gc_track(struct gc_tracker *gc, const storage_fs_t *fs)
 
 	return result;
 }
+#else
+static enum bench_gc gc_track(struct gc_tracker *gc, const storage_fs_t *fs)
+{
+	ARG_UNUSED(gc);
+	ARG_UNUSED(fs);
+
+	return GC_NONE;
+}
+#endif /* HAS_KVSS_BACKEND */
 
 static int bench_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
@@ -645,7 +483,7 @@ static int run_settings_load(uint64_t *ns_out)
 	return 0;
 }
 
-/* Times a full settings_load(), as done at boot */
+/* Times a full settings_load() on the populated store */
 static int time_settings_load(void)
 {
 	uint64_t ns = 0U;
@@ -663,22 +501,17 @@ static int time_settings_load(void)
 	return 0;
 }
 
-static bool warmup_done(const struct gc_tracker *gc, storage_fs_t *fs)
+static bool warmup_done(const struct gc_tracker *gc, uint32_t writes)
 {
 	if (IS_ENABLED(CONFIG_SETTINGS_BENCH_WARMUP_FRESH)) {
 		return true;
 	}
 
-	if (IS_ENABLED(CONFIG_SETTINGS_BENCH_WARMUP_PRE_GC)) {
-		if (fs->sector_count <= 2U) {
-			return (gc->switches > 0U) ||
-			       (active_sector_free(fs) <= (fs->sector_size / 2U));
-		}
-
-		return gc->switches >= (fs->sector_count - 2U);
+	if (HAS_KVSS_BACKEND != 0) {
+		return gc->collections >= 2U;
 	}
 
-	return gc->collections >= 2U;
+	return writes >= (4U * (uint32_t)CONFIG_SETTINGS_BENCH_ENTRIES);
 }
 
 /* Stores the entries, then runs mixed warm-up operations until the configured
@@ -714,7 +547,7 @@ static int warm_up(struct gc_tracker *gc, storage_fs_t *fs, uint32_t *writes)
 	}
 
 	while ((rc == 0) &&
-	       (!warmup_done(gc, fs) || (entry_count < CONFIG_SETTINGS_BENCH_ENTRIES))) {
+	       (!warmup_done(gc, *writes) || (entry_count < CONFIG_SETTINGS_BENCH_ENTRIES))) {
 		if (entry_count < CONFIG_SETTINGS_BENCH_ENTRIES) {
 			entry = &entries[entry_count];
 			do {
@@ -807,8 +640,6 @@ static void print_summary(const char *metric, uint32_t *values, size_t n)
 	uint64_t sum = 0U;
 
 	if (n == 0U) {
-		printk("SUMMARY,%s,count=0,min_ns=0,p50_ns=0,p95_ns=0,max_ns=0,mean_ns=0\n",
-		       metric);
 		return;
 	}
 
@@ -823,17 +654,13 @@ static void print_summary(const char *metric, uint32_t *values, size_t n)
 	       values[n - 1U], (uint32_t)(sum / n));
 }
 
-/* Copies the samples of one operation type, optionally only those without a sector
- * switch, and returns how many there are
- */
-static size_t select_samples(uint32_t *out, const uint32_t *samples, size_t n, enum bench_op op,
-			     bool only_no_switch)
+/* Copies the samples of one operation type without a sector switch, returning how many */
+static size_t select_op_samples(uint32_t *out, size_t n, enum bench_op op)
 {
 	size_t count = 0U;
 
 	for (size_t i = 0U; i < n; i++) {
-		if ((op_samples[i] == (uint8_t)op) &&
-		    (!only_no_switch || (gc_samples[i] == (uint8_t)GC_NONE))) {
+		if ((op_samples[i] == (uint8_t)op) && (gc_samples[i] == (uint8_t)GC_NONE)) {
 			out[count] = samples[i];
 			count++;
 		}
@@ -849,54 +676,74 @@ static void print_summaries(size_t n)
 		enum bench_gc kind;
 		const char *metric;
 	} gc_metrics[] = {
-		{GC_SWITCH, "switch_delay"},
-		{GC_COLLECT, "gc_delay"},
+		{GC_SWITCH, "switch_op"},
+		{GC_COLLECT, "gc_op"},
 	};
-	uint32_t typical[OP_COUNT];
 	size_t count;
 
 	/* Every operation of each type (excluding sector switches and GC) */
 	for (size_t op = 0U; op < OP_COUNT; op++) {
-		count = select_samples(values, total_samples, n, (enum bench_op)op, true);
+		count = select_op_samples(values, n, (enum bench_op)op);
 		print_summary(op_names[op], values, count);
 	}
 
-	/* The backend call alone (excluding sector switches and GC) */
-	count = select_samples(values, call_samples, n, OP_ADD, true);
-	print_summary("save_call", values, count);
-	count = select_samples(values, call_samples, n, OP_DELETE, true);
-	print_summary("delete_call", values, count);
-
-	/* Time a backend call with a sector switch or GC took above the median of the
-	 * same operation without one
-	 */
-	for (size_t op = 0U; op < OP_COUNT; op++) {
-		count = select_samples(values, call_samples, n, (enum bench_op)op, true);
-		if (count > 0U) {
-			qsort(values, count, sizeof(values[0]), compare_u32);
-			typical[op] = percentile(values, count, 50U);
-		} else {
-			typical[op] = 0U;
-		}
-	}
-
+	/* Duration of operations that triggered a sector switch or closed-sector GC */
 	for (size_t m = 0U; m < ARRAY_SIZE(gc_metrics); m++) {
 		count = 0U;
 		for (size_t i = 0U; i < n; i++) {
-			if (gc_samples[i] != (uint8_t)gc_metrics[m].kind) {
-				continue;
+			if (gc_samples[i] == (uint8_t)gc_metrics[m].kind) {
+				values[count] = samples[i];
+				count++;
 			}
-
-			values[count] =
-				call_samples[i] - MIN(call_samples[i], typical[op_samples[i]]);
-			count++;
 		}
 		print_summary(gc_metrics[m].metric, values, count);
 	}
 }
 
+#if defined(CONFIG_FLASH_SIMULATOR_STATS)
+static int flash_stat_cb(struct stats_hdr *hdr, void *arg, const char *name, uint16_t off)
+{
+	struct flash_io_stats *io = arg;
+	uint32_t val;
+
+	if (hdr->s_size != sizeof(val)) {
+		return -EINVAL;
+	}
+
+	(void)memcpy(&val, (const uint8_t *)hdr + off, sizeof(val));
+
+	if (strcmp(name, "flash_read_calls") == 0) {
+		io->read_calls = val;
+	} else if (strcmp(name, "bytes_read") == 0) {
+		io->bytes_read = val;
+	} else if (strcmp(name, "flash_write_calls") == 0) {
+		io->write_calls = val;
+	} else if (strcmp(name, "bytes_written") == 0) {
+		io->bytes_written = val;
+	} else if (strcmp(name, "flash_erase_calls") == 0) {
+		io->erase_calls = val;
+	}
+
+	return 0;
+}
+
+static bool flash_io_read(struct flash_io_stats *io)
+{
+	struct stats_hdr *hdr;
+
+	*io = (struct flash_io_stats){0};
+	hdr = stats_group_find("flash_sim_stats");
+	if (hdr == NULL) {
+		return false;
+	}
+
+	return stats_walk(hdr, flash_stat_cb, io) == 0;
+}
+#endif /* CONFIG_FLASH_SIMULATOR_STATS */
+
 static int erase_storage(void)
 {
+#if defined(SETTINGS_PARTITION)
 	const struct flash_area *fa;
 	int rc;
 
@@ -908,11 +755,10 @@ static int erase_storage(void)
 	rc = flash_area_flatten(fa, 0, fa->fa_size);
 	flash_area_close(fa);
 
-	if (rc == 0) {
-		rc = run_settings_load(NULL);
-	}
-
 	return rc;
+#else
+	return 0;
+#endif
 }
 
 /* Ends a native_sim run once the results are out */
@@ -929,13 +775,20 @@ static int bench_exit(int rc)
 
 int main(void)
 {
-	storage_fs_t *fs = NULL;
+#if defined(CONFIG_FLASH_SIMULATOR_STATS)
+	struct flash_io_stats io_before = {0};
+	struct flash_io_stats io_after = {0};
+	bool have_io_stats = false;
+#endif
 	struct gc_tracker gc = {0};
-	struct op_result res;
+	storage_fs_t *fs = NULL;
+	uint32_t sector_size = 0U;
+	uint32_t sectors = 0U;
 	uint32_t writes = 0U;
 	enum bench_op op;
 	size_t done = 0U;
 	size_t index;
+	uint32_t ns;
 	int rc;
 
 	perf_init();
@@ -947,27 +800,33 @@ int main(void)
 	}
 
 	rc = settings_subsys_init();
+#if HAS_KVSS_BACKEND
 	if (rc == 0) {
 		rc = settings_storage_get((void **)&fs);
 		if ((rc == 0) && (fs == NULL)) {
 			rc = -ENODEV;
 		}
 	}
+#endif
 	if (rc != 0) {
 		printk("ERR,settings init failed %d\n", rc);
 		return bench_exit(rc);
 	}
+
+#if HAS_KVSS_BACKEND
 	gc.last_sector = write_sector(fs);
+	sectors = (uint32_t)fs->sector_count;
+	sector_size = (uint32_t)fs->sector_size;
+#endif
 
 	printk("CONFIG,board=%s,backend=" BACKEND_NAME ",entries=%d,value_size=%d,"
-	       "warmup=" WARMUP_NAME ",access=" ACCESS_NAME ",ops=%d,"
-	       "seed=0x%08" PRIx32 ",lookup_cache_size=%d,settings_cache_size=%d,"
+	       "warmup=" WARMUP_NAME ",ops=%d,seed=0x%08" PRIx32 ","
+	       "lookup_cache_size=%d,settings_cache_size=%d,cache_bytes=%zu,"
 	       "sectors=%" PRIu32 ",sector_size=%" PRIu32 "\n",
 	       CONFIG_BOARD_TARGET, CONFIG_SETTINGS_BENCH_ENTRIES,
-	       CONFIG_SETTINGS_BENCH_VALUE_SIZE,
-	       CONFIG_SETTINGS_BENCH_OPS, (uint32_t)CONFIG_SETTINGS_BENCH_SEED,
-	       LOOKUP_CACHE_SIZE, SETTINGS_CACHE_SIZE, (uint32_t)fs->sector_count,
-	       (uint32_t)fs->sector_size);
+	       CONFIG_SETTINGS_BENCH_VALUE_SIZE, CONFIG_SETTINGS_BENCH_OPS,
+	       (uint32_t)CONFIG_SETTINGS_BENCH_SEED, LOOKUP_CACHE_SIZE,
+	       SETTINGS_CACHE_SIZE, CACHE_BYTES, sectors, sector_size);
 
 	rc = warm_up(&gc, fs, &writes);
 	if (rc != 0) {
@@ -975,24 +834,29 @@ int main(void)
 		return bench_exit(rc);
 	}
 
-	printk("MEASURE_START,warm_up_writes=%" PRIu32 ",active_free=%zu"
-	       ",switches=%" PRIu32 ",gc=%" PRIu32 "\n",
-	       writes, active_sector_free(fs), gc.switches, gc.collections);
+	printk("MEASURE_START,warm_up_writes=%" PRIu32 ",switches=%" PRIu32 ",gc=%" PRIu32 "\n",
+	       writes, gc.switches, gc.collections);
 	if (IS_ENABLED(CONFIG_SETTINGS_BENCH_VERBOSE)) {
-		printk("CSV_HEADER,seq,op,index,entries,total_ns,call_ns,gc\n");
+		printk("CSV_HEADER,seq,op,entries,ns,gc\n");
 	}
+
+#if defined(CONFIG_FLASH_SIMULATOR_STATS)
+	have_io_stats = flash_io_read(&io_before);
+#endif
 
 	while (done < CONFIG_SETTINGS_BENCH_OPS) {
 		op = pick_op();
 		index = (op == OP_ADD) ? entry_count : (prng_next() % entry_count);
+		ns = 0U;
 
-		res = (struct op_result){0};
 		if (op == OP_ADD) {
-			rc = op_add(&res);
+			rc = op_add(&ns);
 		} else if (op == OP_UPDATE) {
-			rc = op_update(index, &res);
+			rc = op_update(index, &ns);
+		} else if (op == OP_DELETE) {
+			rc = op_delete(index, &ns);
 		} else {
-			rc = op_read_delete(op, index, &res);
+			rc = op_read(index, &ns);
 		}
 		if (rc != 0) {
 			printk("ERR,seq %zu %s index %zu failed %d\n", done, op_names[op], index,
@@ -1000,18 +864,29 @@ int main(void)
 			break;
 		}
 
-		total_samples[done] = res.total_ns;
-		call_samples[done] = res.call_ns;
+		samples[done] = ns;
 		op_samples[done] = (uint8_t)op;
 		gc_samples[done] = (uint8_t)gc_track(&gc, fs);
 
 		if (IS_ENABLED(CONFIG_SETTINGS_BENCH_VERBOSE)) {
-			printk("CSV,%zu,%s,%zu,%zu,%" PRIu32 ",%" PRIu32 ",%u\n", done,
-			       op_names[op], index, entry_count, res.total_ns, res.call_ns,
-			       gc_samples[done]);
+			printk("CSV,%zu,%s,%zu,%" PRIu32 ",%u\n", done, op_names[op], entry_count,
+			       ns, gc_samples[done]);
 		}
 		done++;
 	}
+
+#if defined(CONFIG_FLASH_SIMULATOR_STATS)
+	if (have_io_stats && flash_io_read(&io_after)) {
+		printk("FLASH_IO,read_calls=%" PRIu32 ",bytes_read=%" PRIu32
+		       ",write_calls=%" PRIu32 ",bytes_written=%" PRIu32
+		       ",erase_calls=%" PRIu32 "\n",
+		       io_after.read_calls - io_before.read_calls,
+		       io_after.bytes_read - io_before.bytes_read,
+		       io_after.write_calls - io_before.write_calls,
+		       io_after.bytes_written - io_before.bytes_written,
+		       io_after.erase_calls - io_before.erase_calls);
+	}
+#endif
 
 	print_summaries(done);
 	printk("GC,switches=%" PRIu32 ",gc=%" PRIu32 "\n", gc.switches, gc.collections);
