@@ -1,0 +1,19 @@
+/*
+ * SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 32 KiB (8 sectors) of settings storage, as on nrf52840dk/nrf52840, placed in
+ * the unused upper half of the simulated flash.
+ */
+
+/delete-node/ &storage_partition;
+
+&flash0 {
+	partitions {
+		storage_partition: partition@100000 {
+			compatible = "zephyr,mapped-partition";
+			reg = <0x00100000 DT_SIZE_K(32)>;
+			label = "storage";
+		};
+	};
+};

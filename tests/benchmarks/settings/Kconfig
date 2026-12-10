@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+mainmenu "Settings backend benchmark"
+
+config TEST_SETTINGS_ENTRIES
+	int "Number of named entries kept in settings"
+	default 64
+	range 1 1024
+	help
+	  The benchmark stores this many entries before timing, then adds,
+	  deletes and reads entries while never holding more than this many.
+
+config TEST_SETTINGS_FILL_PERCENT
+	int "Bytes to save before timing, in percent of the settings storage size"
+	default 0
+	range 0 400
+	help
+	  Before timing, rewrite the values of stored entries until the bytes
+	  passed to settings_save_one() (name and value) reach this share of the
+	  settings storage size. 0 times a fresh store that holds only the
+	  entries, 75 a store three quarters through its first pass, and 150 or
+	  more a store that has already been garbage collected.
+
+config TEST_SETTINGS_VALUE_SIZE
+	int "Size of each value, in bytes"
+	default 17
+	range 1 256
+	help
+	  The default is the size of an OpenThread child info record.
+
+config TEST_SETTINGS_READ_PERCENT
+	int "Share of reads among the timed operations, in percent"
+	default 33
+	range 0 100
+	help
+	  The other operations delete an entry when the store holds
+	  TEST_SETTINGS_ENTRIES entries and otherwise add one three times out of four,
+	  which keeps the number of entries close to TEST_SETTINGS_ENTRIES.
+
+choice TEST_SETTINGS_ACCESS
+	prompt "Access pattern"
+	default TEST_SETTINGS_ACCESS_INDEX_WALK
+
+config TEST_SETTINGS_ACCESS_INDEX_WALK
+	bool "Walk the subtree to the n-th entry, as OpenThread does"
+	help
+	  Reads and deletes call settings_load_subtree_direct() on the subtree
+	  and stop at the n-th entry; a delete calls settings_delete() from the
+	  callback. Adds first check with settings_load_subtree_direct() that
+	  the new name does not exist.
+
+config TEST_SETTINGS_ACCESS_DIRECT
+	bool "Access each entry by its name"
+	help
+	  Reads call settings_load_one() and deletes settings_delete() on the
+	  name of the entry. Adds first check with settings_get_val_len() that
+	  the new name does not exist.
+
+endchoice
+
+config TEST_SETTINGS_OPS
+	int "Number of timed operations"
+	default 300
+	range 10 2000
+
+config TEST_SETTINGS_SEED
+	hex "Seed of the pseudo-random names, values and operations"
+	default 0x5eed1234
+	range 0x1 0xffffffff
+
+configdefault TIMING_FUNCTIONS
+	default y if !ARCH_POSIX
+
+source "Kconfig.zephyr"

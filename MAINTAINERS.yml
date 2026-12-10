@@ -6324,6 +6324,7 @@ Settings:
     - subsys/settings/
     - tests/subsys/settings/
     - samples/subsys/settings/
+    - tests/benchmarks/settings/
     - doc/services/storage/settings/
     - tests/subsys/settings_commit_prio/
   file-groups:
